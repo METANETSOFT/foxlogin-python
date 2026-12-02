@@ -13,7 +13,7 @@ import httpx
 from ._http import request_sync
 from .errors import FoxLoginError
 from .storage import SessionStorage, memory_storage
-from .types import Session, TokenPair, User
+from .types import MfaRequired, Session, SignInResult, TokenPair, User
 
 _REGION_RE = re.compile(r"^pk_(?:live|test)_([a-z]{2})_")
 
@@ -193,15 +193,45 @@ class FoxLogin:
             body["name"] = name
         return self._post("/v1/client/sign_up", body)
 
-    def verify_sign_up(self, *, email: str, code: str) -> User:
-        session: Session = self._post("/v1/client/sign_up/verify", {"email": email, "code": code})
+    def _complete_sign_in(self, path: str, body: Dict[str, Any]) -> SignInResult:
+        result: Union[Session, MfaRequired] = self._post(path, body)
+        if result.get("status") == "mfa_required":
+            return {"status": "mfa_required", "mfa_token": result["mfa_token"]}
+        session: Session = result  # type: ignore[assignment]
+        self._save(session["user"], session)
+        return {"status": "signed_in", "user": session["user"]}
+
+    def verify_sign_up(self, *, email: str, code: str) -> SignInResult:
+        return self._complete_sign_in("/v1/client/sign_up/verify", {"email": email, "code": code})
+
+    def sign_in(self, *, email: str, password: str) -> SignInResult:
+        return self._complete_sign_in("/v1/client/sign_in", {"email": email, "password": password})
+
+    def verify_mfa(self, *, mfa_token: str, code: str) -> User:
+        """Second step when a sign-in returned ``mfa_required``: a TOTP or
+        recovery code."""
+        session: Session = self._post("/v1/client/sign_in/mfa", {"mfa_token": mfa_token, "code": code})
         self._save(session["user"], session)
         return session["user"]
 
-    def sign_in(self, *, email: str, password: str) -> User:
-        session: Session = self._post("/v1/client/sign_in", {"email": email, "password": password})
-        self._save(session["user"], session)
-        return session["user"]
+    def send_sign_in_code(self, *, email: str) -> Dict[str, str]:
+        """Emails a sign-in code. Always resolves to ``{"status": "code_sent"}``."""
+        return self._post("/v1/client/sign_in/email_code", {"email": email})
+
+    def sign_in_with_code(self, *, email: str, code: str) -> SignInResult:
+        """Signs in with the emailed code (passwordless)."""
+        return self._complete_sign_in("/v1/client/sign_in/email_code/verify", {"email": email, "code": code})
+
+    def start_password_reset(self, *, email: str) -> Dict[str, str]:
+        """Emails a password reset code. Always resolves to ``{"status": "code_sent"}``."""
+        return self._post("/v1/client/password_reset", {"email": email})
+
+    def confirm_password_reset(self, *, email: str, code: str, password: str) -> SignInResult:
+        """Sets the new password with the emailed code, ends all other
+        sessions and signs in."""
+        return self._complete_sign_in(
+            "/v1/client/password_reset/confirm", {"email": email, "code": code, "password": password}
+        )
 
     def get_token(self) -> Optional[str]:
         """A valid access token, refreshed first when it expires within 60

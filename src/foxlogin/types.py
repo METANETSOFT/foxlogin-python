@@ -7,7 +7,7 @@ JSON the service sends.
 
 from __future__ import annotations
 
-from typing import Dict, List, Literal, Optional, TypedDict
+from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
 
 Region = str
 
@@ -35,6 +35,19 @@ class TokenPair(TypedDict):
 
 class Session(TokenPair):
     user: User
+
+
+class MfaRequired(TypedDict):
+    """Returned instead of a session when the user has two-factor authentication on."""
+
+    status: Literal["mfa_required"]
+    mfa_token: str
+
+
+SignedInResult = Dict[str, Any]  # {"status": "signed_in", "user": User}
+MfaRequiredResult = Dict[str, Any]  # {"status": "mfa_required", "mfa_token": str}
+SignInResult = Union[SignedInResult, MfaRequiredResult]
+"""Result of a sign-in step: the signed-in user, or a second factor to ask for."""
 
 
 class SessionClaims(TypedDict):

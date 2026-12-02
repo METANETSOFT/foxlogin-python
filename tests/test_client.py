@@ -25,8 +25,9 @@ def test_sign_in_stores_the_session_and_sends_the_publishable_key() -> None:
     states = []
     fox.on_change(lambda s: states.append(s["status"]))
 
-    user = fox.sign_in(email="a@b.com", password="pw")
-    assert user["id"] == "usr_eu_1"
+    result = fox.sign_in(email="a@b.com", password="pw")
+    assert result == {"status": "signed_in", "user": result["user"]}
+    assert result["user"]["id"] == "usr_eu_1"
     assert calls[0].headers["x-fox-publishable-key"] == "pk_live_eu_x"
     assert fox.get_token() == "at1"
     assert states == ["signed_in"]
@@ -107,6 +108,45 @@ def test_sign_up_always_resolves_to_verification_sent() -> None:
     result = fox.sign_up(email="a@b.com", password="pw", country="DE")
     assert result == {"status": "verification_sent"}
     assert request_json(calls[0])["country"] == "DE"
+
+
+def test_passwordless_and_reset_calls_hit_the_right_paths_and_store_the_session() -> None:
+    transport, calls = make_mock_transport(
+        {
+            "/v1/client/sign_in/email_code": {"status": 202, "body": {"status": "code_sent"}},
+            "/v1/client/sign_in/email_code/verify": {"body": {"user": User, **pair(7)}},
+            "/v1/client/password_reset": {"status": 202, "body": {"status": "code_sent"}},
+            "/v1/client/password_reset/confirm": {"body": {"user": User, **pair(8)}},
+        }
+    )
+    fox = FoxLogin(publishable_key="pk_live_tr_x", http_client=httpx.Client(transport=transport))
+    assert fox.send_sign_in_code(email="a@b.com") == {"status": "code_sent"}
+    fox.sign_in_with_code(email="a@b.com", code="123456")
+    assert fox.get_token() == "at7"
+    assert fox.start_password_reset(email="a@b.com") == {"status": "code_sent"}
+    fox.confirm_password_reset(email="a@b.com", code="654321", password="new-password")
+    assert fox.get_token() == "at8"
+    assert calls[0].url.host == "tr.auth.foxlogin.app"
+
+
+def test_mfa_required_is_returned_nothing_stored_and_verify_mfa_finishes_sign_in() -> None:
+    transport, _ = make_mock_transport(
+        {
+            "/v1/client/sign_in": {"body": {"status": "mfa_required", "mfa_token": "mfa_abc"}},
+            "/v1/client/sign_in/mfa": lambda request: (
+                {"body": {"user": User, **pair(9)}}
+                if request_json(request)["mfa_token"] == "mfa_abc" and request_json(request)["code"] == "123456"
+                else {"body": {}}
+            ),
+        }
+    )
+    fox = FoxLogin(publishable_key="pk_live_eu_x", http_client=httpx.Client(transport=transport))
+    result = fox.sign_in(email="a@b.com", password="pw")
+    assert result == {"status": "mfa_required", "mfa_token": "mfa_abc"}
+    assert fox.state["status"] == "signed_out"
+    user = fox.verify_mfa(mfa_token=result["mfa_token"], code="123456")
+    assert user["id"] == "usr_eu_1"
+    assert fox.get_token() == "at9"
 
 
 def test_sign_out_clears_locally_even_if_the_server_call_fails() -> None:

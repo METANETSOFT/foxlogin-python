@@ -22,9 +22,9 @@ from .storage import (
     async_memory_storage,
     memory_storage,
 )
-from .types import Application, Session, SessionClaims, TokenPair, User
+from .types import Application, MfaRequired, Session, SessionClaims, SignInResult, TokenPair, User
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "__version__",
@@ -47,4 +47,6 @@ __all__ = [
     "TokenPair",
     "SessionClaims",
     "Application",
+    "MfaRequired",
+    "SignInResult",
 ]

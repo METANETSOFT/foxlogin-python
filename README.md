@@ -19,15 +19,32 @@ from foxlogin import FoxLogin
 fox = FoxLogin(publishable_key="pk_live_tr_...")
 
 fox.sign_up(email=email, password=password, country="TR", name=name)  # always "verification_sent"
-user = fox.verify_sign_up(email=email, code=code)                     # 6-digit code from the email
+fox.verify_sign_up(email=email, code=code)                            # 6-digit code from the email
 
-fox.sign_in(email=email, password=password)
+result = fox.sign_in(email=email, password=password)
+if result["status"] == "mfa_required":
+    code = input("Enter your 6-digit code: ")
+    user = fox.verify_mfa(mfa_token=result["mfa_token"], code=code)
+else:
+    user = result["user"]
+
 fox.on_change(lambda state: print(state["status"]))
 
 # Send this to your backend; it refreshes itself before it expires.
 token = fox.get_token()
 
 fox.sign_out()
+```
+
+Passwordless sign-in and password reset follow the same `{"status": "signed_in" | "mfa_required"}`
+shape:
+
+```python
+fox.send_sign_in_code(email=email)                             # always "code_sent"
+result = fox.sign_in_with_code(email=email, code=code)
+
+fox.start_password_reset(email=email)                          # always "code_sent"
+result = fox.confirm_password_reset(email=email, code=code, password=new_password)
 ```
 
 Sessions live in memory by default. Pass `storage=` with your own `SessionStorage` (`get`/`set`/
@@ -39,7 +56,9 @@ The same API is available as `asyncio`:
 from foxlogin import AsyncFoxLogin
 
 fox = AsyncFoxLogin(publishable_key="pk_live_tr_...")
-await fox.sign_in(email=email, password=password)
+result = await fox.sign_in(email=email, password=password)
+if result["status"] == "mfa_required":
+    user = await fox.verify_mfa(mfa_token=result["mfa_token"], code=code)
 token = await fox.get_token()
 ```
 

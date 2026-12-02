@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from typing import Any, Callable, Dict, Optional, Set
+from typing import Any, Callable, Dict, Optional, Set, Union
 
 import httpx
 
@@ -13,7 +13,7 @@ from ._http import request_async
 from .client import AuthState, Listener, region_from_publishable_key  # re-exported helpers
 from .errors import FoxLoginError
 from .storage import AsyncSessionStorage, async_memory_storage
-from .types import Session, TokenPair, User
+from .types import MfaRequired, Session, SignInResult, TokenPair, User
 
 __all__ = ["AsyncFoxLogin", "region_from_publishable_key"]
 
@@ -165,15 +165,45 @@ class AsyncFoxLogin:
             body["name"] = name
         return await self._post("/v1/client/sign_up", body)
 
-    async def verify_sign_up(self, *, email: str, code: str) -> User:
-        session: Session = await self._post("/v1/client/sign_up/verify", {"email": email, "code": code})
+    async def _complete_sign_in(self, path: str, body: Dict[str, Any]) -> SignInResult:
+        result: Union[Session, MfaRequired] = await self._post(path, body)
+        if result.get("status") == "mfa_required":
+            return {"status": "mfa_required", "mfa_token": result["mfa_token"]}
+        session: Session = result  # type: ignore[assignment]
+        await self._save(session["user"], session)
+        return {"status": "signed_in", "user": session["user"]}
+
+    async def verify_sign_up(self, *, email: str, code: str) -> SignInResult:
+        return await self._complete_sign_in("/v1/client/sign_up/verify", {"email": email, "code": code})
+
+    async def sign_in(self, *, email: str, password: str) -> SignInResult:
+        return await self._complete_sign_in("/v1/client/sign_in", {"email": email, "password": password})
+
+    async def verify_mfa(self, *, mfa_token: str, code: str) -> User:
+        """Second step when a sign-in returned ``mfa_required``: a TOTP or
+        recovery code."""
+        session: Session = await self._post("/v1/client/sign_in/mfa", {"mfa_token": mfa_token, "code": code})
         await self._save(session["user"], session)
         return session["user"]
 
-    async def sign_in(self, *, email: str, password: str) -> User:
-        session: Session = await self._post("/v1/client/sign_in", {"email": email, "password": password})
-        await self._save(session["user"], session)
-        return session["user"]
+    async def send_sign_in_code(self, *, email: str) -> Dict[str, str]:
+        """Emails a sign-in code. Always resolves to ``{"status": "code_sent"}``."""
+        return await self._post("/v1/client/sign_in/email_code", {"email": email})
+
+    async def sign_in_with_code(self, *, email: str, code: str) -> SignInResult:
+        """Signs in with the emailed code (passwordless)."""
+        return await self._complete_sign_in("/v1/client/sign_in/email_code/verify", {"email": email, "code": code})
+
+    async def start_password_reset(self, *, email: str) -> Dict[str, str]:
+        """Emails a password reset code. Always resolves to ``{"status": "code_sent"}``."""
+        return await self._post("/v1/client/password_reset", {"email": email})
+
+    async def confirm_password_reset(self, *, email: str, code: str, password: str) -> SignInResult:
+        """Sets the new password with the emailed code, ends all other
+        sessions and signs in."""
+        return await self._complete_sign_in(
+            "/v1/client/password_reset/confirm", {"email": email, "code": code, "password": password}
+        )
 
     async def get_token(self) -> Optional[str]:
         """A valid access token, refreshed first when it expires within 60
