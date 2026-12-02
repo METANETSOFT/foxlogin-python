@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "foxlogin"
+version = "0.1.0"
+description = "Fox Login SDK for Python: sign-up, sign-in, sessions, token verification and the Management API. User data stays in its own region (EU, TR)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+authors = [{ name = "METANETSOFT" }]
+keywords = ["auth", "authentication", "login", "jwt", "data-residency", "kvkk", "gdpr", "foxlogin"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Typing :: Typed",
+]
+dependencies = [
+  "httpx>=0.24",
+  "PyJWT[crypto]>=2.4",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=7",
+  "pytest-asyncio>=0.21",
+]
+
+[project.urls]
+Homepage = "https://foxlogin.app"
+Repository = "https://github.com/METANETSOFT/foxlogin-python"
+Issues = "https://github.com/METANETSOFT/foxlogin-python/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/foxlogin"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

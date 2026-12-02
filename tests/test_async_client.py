@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+import asyncio
+
+import httpx
+import pytest
+
+from foxlogin import AsyncFoxLogin, FoxLoginError
+from .helpers import User, make_async_mock_transport, pair
+
+
+@pytest.mark.asyncio
+async def test_sign_in_stores_the_session_and_sends_the_publishable_key() -> None:
+    transport, calls = make_async_mock_transport({"/v1/client/sign_in": {"body": {"user": User, **pair(1)}}})
+    fox = AsyncFoxLogin(publishable_key="pk_live_eu_x", http_client=httpx.AsyncClient(transport=transport))
+    states = []
+    fox.on_change(lambda s: states.append(s["status"]))
+
+    user = await fox.sign_in(email="a@b.com", password="pw")
+    assert user["id"] == "usr_eu_1"
+    assert calls[0].headers["x-fox-publishable-key"] == "pk_live_eu_x"
+    assert await fox.get_token() == "at1"
+    assert states == ["signed_in"]
+    await fox.aclose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_get_token_calls_share_one_refresh() -> None:
+    n = [1]
+
+    async def token_route(_request: httpx.Request) -> dict:
+        await asyncio.sleep(0.05)
+        n[0] += 1
+        return {"body": pair(n[0])}
+
+    transport, calls = make_async_mock_transport(
+        {
+            "/v1/client/sign_in": {"body": {"user": User, **pair(1, expires_in=30)}},
+            "/v1/client/token": token_route,
+        }
+    )
+    fox = AsyncFoxLogin(publishable_key="pk_live_eu_x", http_client=httpx.AsyncClient(transport=transport))
+    await fox.sign_in(email="a@b.com", password="pw")
+
+    tokens = await asyncio.gather(fox.get_token(), fox.get_token(), fox.get_token())
+    assert tokens == ["at2", "at2", "at2"]
+    assert len([c for c in calls if c.url.path == "/v1/client/token"]) == 1
+    await fox.aclose()
+
+
+@pytest.mark.asyncio
+async def test_invalid_refresh_token_signs_out() -> None:
+    transport, _ = make_async_mock_transport(
+        {
+            "/v1/client/sign_in": {"body": {"user": User, **pair(1, expires_in=1)}},
+            "/v1/client/token": {
+                "status": 401,
+                "body": {"error": {"code": "invalid_refresh_token", "message": "x"}},
+            },
+        }
+    )
+    fox = AsyncFoxLogin(publishable_key="pk_live_eu_x", http_client=httpx.AsyncClient(transport=transport))
+    await fox.sign_in(email="a@b.com", password="pw")
+    assert await fox.get_token() is None
+    assert fox.state["status"] == "signed_out"
+    await fox.aclose()
+
+
+@pytest.mark.asyncio
+async def test_errors_carry_code_status_and_retry_after() -> None:
+    transport, _ = make_async_mock_transport(
+        {
+            "/v1/client/sign_in": {
+                "status": 429,
+                "headers": {"retry-after": "60"},
+                "body": {"error": {"code": "rate_limited", "message": "slow", "retryable": True}},
+            }
+        }
+    )
+    fox = AsyncFoxLogin(publishable_key="pk_live_tr_x", http_client=httpx.AsyncClient(transport=transport))
+    with pytest.raises(FoxLoginError) as exc_info:
+        await fox.sign_in(email="a@b.com", password="pw")
+    err = exc_info.value
+    assert err.code == "rate_limited"
+    assert err.retry_after == 60
+    assert err.status == 429
+    await fox.aclose()

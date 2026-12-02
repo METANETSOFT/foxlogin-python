@@ -1,0 +1,95 @@
+# foxlogin
+
+Official Python SDK for [Fox Login](https://foxlogin.app): hosted login where each user's data
+is stored in their own region (EU or Türkiye).
+
+```sh
+pip install foxlogin
+```
+
+Python 3.9+. Fully typed (`py.typed`). Sync (`FoxLogin`, backed by `httpx.Client`) and async
+(`AsyncFoxLogin`, backed by `httpx.AsyncClient`) clients.
+
+## Client: sign users in
+
+```python
+from foxlogin import FoxLogin
+
+# The region comes from the key: pk_live_tr_... talks to tr.auth.foxlogin.app.
+fox = FoxLogin(publishable_key="pk_live_tr_...")
+
+fox.sign_up(email=email, password=password, country="TR", name=name)  # always "verification_sent"
+user = fox.verify_sign_up(email=email, code=code)                     # 6-digit code from the email
+
+fox.sign_in(email=email, password=password)
+fox.on_change(lambda state: print(state["status"]))
+
+# Send this to your backend; it refreshes itself before it expires.
+token = fox.get_token()
+
+fox.sign_out()
+```
+
+Sessions live in memory by default. Pass `storage=` with your own `SessionStorage` (`get`/`set`/
+`remove`) to persist them — e.g. an encrypted file or keyring entry.
+
+The same API is available as `asyncio`:
+
+```python
+from foxlogin import AsyncFoxLogin
+
+fox = AsyncFoxLogin(publishable_key="pk_live_tr_...")
+await fox.sign_in(email=email, password=password)
+token = await fox.get_token()
+```
+
+## Server: check tokens and manage users
+
+```python
+from foxlogin import verify_token, FoxLoginAdmin
+
+claims = verify_token(bearer_token, application_id="app_...")
+# claims["sub"] = user id, claims["rgn"] = "TR", claims["labels"] = {"store": "..."}
+
+admin = FoxLoginAdmin(api_key=os.environ["FOXLOGIN_API_KEY"])
+app = admin.applications.create(name="Anka Market", region="TR")
+user = admin.users.create(app["id"], email="mehmet@anka.com.tr", country="TR")
+```
+
+`verify_token` accepts only EdDSA (Ed25519) tokens issued by `https://api.foxlogin.app`, caches
+the public keys for an hour and refetches them once when it sees a new key id. Pass `keys=` to
+verify offline against a fixed JWKS document (useful in tests).
+
+### FastAPI middleware
+
+```python
+from fastapi import FastAPI, HTTPException, Request
+from foxlogin import FoxLoginError, verify_token
+
+app = FastAPI()
+
+@app.middleware("http")
+async def fox_login_auth(request: Request, call_next):
+    header = request.headers.get("authorization", "")
+    if header.startswith("Bearer "):
+        try:
+            request.state.claims = verify_token(header.removeprefix("Bearer "))
+        except FoxLoginError as exc:
+            raise HTTPException(status_code=401, detail=exc.code) from exc
+    return await call_next(request)
+```
+
+## Errors
+
+Every failure raises `FoxLoginError` with `status`, `code` (`invalid_credentials`,
+`invalid_code`, `rate_limited`, `email_exists`, `country_not_allowed`, `invalid_token`,
+`wrong_application`, ...), `message`, `retryable` and `retry_after` (seconds).
+
+## Other languages
+
+JavaScript/TypeScript, Go, PHP, Java, .NET, Ruby, Rust, Swift, Kotlin and Dart SDKs follow the
+same contract: see [SDK-SPEC.md](../SDK-SPEC.md).
+
+## License
+
+MIT © METANETSOFT
