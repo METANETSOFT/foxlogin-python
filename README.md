@@ -70,10 +70,22 @@ from foxlogin import verify_token, FoxLoginAdmin
 claims = verify_token(bearer_token, application_id="app_...")
 # claims["sub"] = user id, claims["rgn"] = "TR", claims["labels"] = {"store": "..."}
 
-admin = FoxLoginAdmin(api_key=os.environ["FOXLOGIN_API_KEY"])
-app = admin.applications.create(name="Anka Market", region="TR")
-user = admin.users.create(app["id"], email="mehmet@anka.com.tr", country="TR")
+# A secret key (sk_live_...) belongs to one application. Copy it from the application's API keys tab.
+admin = FoxLoginAdmin(secret_key=os.environ["FOXLOGIN_SECRET_KEY"])
+user = admin.users.create("app_...", email="mehmet@anka.com.tr", country="TR")
 ```
+
+A secret key works only inside its own application, within the role you gave it (Full access,
+Read and write users, Read only). For work across applications, such as creating a new
+application, use an organization API key (`fk_live_...`, page "API keys" in the dashboard).
+`api_key=` and `secret_key=` are the same option.
+
+```python
+org = FoxLoginAdmin(api_key=os.environ["FOXLOGIN_API_KEY"])
+app = org.applications.create(name="Anka Market", region="TR")
+```
+
+Keep both keys on your server. Never ship them to a browser or app.
 
 `verify_token` accepts only EdDSA (Ed25519) tokens issued by `https://api.foxlogin.app`, caches
 the public keys for an hour and refetches them once when it sees a new key id. Pass `keys=` to

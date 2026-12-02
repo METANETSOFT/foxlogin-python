@@ -243,26 +243,35 @@ class _Users:
 class FoxLoginAdmin:
     """Management API client for your backend.
 
+    Pass a secret key (``sk_live_…``) for one application, or an organization API key
+    (``fk_live_…``) for all applications. ``secret_key=`` and ``api_key=`` are the same
+    option; ``secret_key`` wins when both are given. Creating applications needs an
+    organization API key.
+
     Example:
-        fox = FoxLoginAdmin(api_key=os.environ["FOXLOGIN_API_KEY"])
-        app = fox.applications.create(name="Anka Market", region="TR")
-        user = fox.users.create(app["id"], email="mehmet@anka.com.tr", country="TR")
+        fox = FoxLoginAdmin(secret_key=os.environ["FOXLOGIN_SECRET_KEY"])
+        user = fox.users.create("app_...", email="mehmet@anka.com.tr", country="TR")
+
+        org = FoxLoginAdmin(api_key=os.environ["FOXLOGIN_API_KEY"])  # fk_live_...
+        app = org.applications.create(name="Anka Market", region="TR")
     """
 
     def __init__(
         self,
         *,
-        api_key: str,
+        api_key: Optional[str] = None,
+        secret_key: Optional[str] = None,
         base_url: Optional[str] = None,
         http_client: Optional[httpx.Client] = None,
     ) -> None:
-        if not api_key.startswith("fk_"):
+        key = secret_key if secret_key is not None else api_key
+        if not key or not key.startswith(("sk_", "fk_")):
             raise FoxLoginError(
                 status=0,
                 code="invalid_api_key",
-                message="Use a tenant API key (fk_live_...).",
+                message="Use a secret key (sk_live_…) or an organization API key (fk_live_…).",
             )
-        self._key = api_key
+        self._key = key
         self._base = (base_url or ISSUER).rstrip("/")
         self._http = http_client or httpx.Client()
         self.applications = _Applications(self)

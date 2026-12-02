@@ -31,10 +31,24 @@ def test_admin_client_sends_the_api_key_and_maps_409() -> None:
     assert exc_info.value.details["user_id"] == "usr_eu_9"
 
 
-def test_admin_rejects_a_non_tenant_api_key() -> None:
+def test_admin_accepts_a_secret_key_and_sends_it_as_bearer() -> None:
+    transport, calls = make_mock_transport({"/v1/applications/app_1/users/usr_eu_1": {"body": User}})
+    http = httpx.Client(transport=transport)
+    admin = FoxLoginAdmin(api_key="sk_live_eu_x", base_url="https://api.test", http_client=http)
+    assert admin.users.get("app_1", "usr_eu_1")["id"] == "usr_eu_1"
+    assert calls[0].headers["authorization"] == "Bearer sk_live_eu_x"
+
+    alias = FoxLoginAdmin(secret_key="sk_live_eu_y", base_url="https://api.test", http_client=http)
+    alias.users.get("app_1", "usr_eu_1")
+    assert calls[1].headers["authorization"] == "Bearer sk_live_eu_y"
+
+
+@pytest.mark.parametrize("kwargs", [{"api_key": "pk_live_eu_x"}, {"secret_key": "pk_live_eu_x"}, {}])
+def test_admin_rejects_keys_that_are_not_secret_or_organization_keys(kwargs: dict) -> None:
     with pytest.raises(FoxLoginError) as exc_info:
-        FoxLoginAdmin(api_key="pk_live_eu_x")
+        FoxLoginAdmin(**kwargs)
     assert exc_info.value.code == "invalid_api_key"
+    assert exc_info.value.message == "Use a secret key (sk_live_…) or an organization API key (fk_live_…)."
 
 
 def test_applications_create_and_list() -> None:
