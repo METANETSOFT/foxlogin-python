@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from foxlogin import FoxLogin, FoxLoginError, region_from_publishable_key
-from .helpers import User, make_mock_transport, pair, request_json
+from .helpers import User, call_to, make_mock_transport, pair, request_json
 
 
 def test_region_comes_from_the_publishable_key() -> None:
@@ -107,7 +107,7 @@ def test_sign_up_always_resolves_to_verification_sent() -> None:
     fox = FoxLogin(publishable_key="pk_live_eu_x", http_client=httpx.Client(transport=transport))
     result = fox.sign_up(email="a@b.com", password="pw", country="DE")
     assert result == {"status": "verification_sent"}
-    assert request_json(calls[0])["country"] == "DE"
+    assert request_json(call_to(calls, "/v1/client/sign_up"))["country"] == "DE"
 
 
 def test_passwordless_and_reset_calls_hit_the_right_paths_and_store_the_session() -> None:
@@ -197,12 +197,13 @@ def test_google_start_url_code_exchange_country_step_and_app_config() -> None:
     assert calls[0].headers["x-fox-publishable-key"] == "pk_live_eu_x"
     result = fox.complete_google_sign_up(ticket="fxc_1", country="TR")
     assert result["user"]["country"] == "TR"
-    assert request_json(calls[1]) == {"ticket": "fxc_1", "country": "TR"}
+    assert request_json(call_to(calls, "/v1/client/oauth/complete")) == {"ticket": "fxc_1", "country": "TR"}
 
     app = fox.get_app_config()
     assert app["sign_in"]["email_code"] is False
     assert app["user_fields"]["fields"]["username"]["mode"] == "required"
-    assert calls[2].method == "GET"
+    assert call_to(calls, "/v1/client/app").method == "GET"
+    assert len([c for c in calls if c.url.path == "/v1/client/app"]) == 1, "app config is cached"
 
 
 def test_sign_up_sends_profile_and_field_errors_expose_details() -> None:
@@ -217,7 +218,7 @@ def test_sign_up_sends_profile_and_field_errors_expose_details() -> None:
     )
     fox = FoxLogin(publishable_key="pk_live_eu_x", http_client=httpx.Client(transport=transport))
     fox.sign_up(email="a@b.com", password="pw", country="TR", profile={"username": "ayse", "plan": "pro"})
-    assert request_json(calls[0])["profile"] == {"username": "ayse", "plan": "pro"}
+    assert request_json(call_to(calls, "/v1/client/sign_up"))["profile"] == {"username": "ayse", "plan": "pro"}
     with pytest.raises(FoxLoginError) as info:
         fox.sign_up(email="b@b.com", password="pw", country="TR", profile={"username": "taken"})
     assert info.value.status == 409 and info.value.code == "field_taken"

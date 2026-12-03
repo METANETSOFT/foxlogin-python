@@ -3,44 +3,20 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
-from typing import Any, Callable, Dict, Optional, Set, Union
+from typing import Any, Callable, Dict, Mapping, Optional, Set, Union
 
 import httpx
 
+from . import _regions
 from ._http import request_async
-from .client import AuthState, Listener, google_sign_in_url, region_from_publishable_key  # re-exported helpers
+from ._regions import UNSET, Unset
+from .client import AuthState, Listener, _Stored, google_sign_in_url, region_from_publishable_key  # re-exported helpers
 from .errors import FoxLoginError
 from .storage import AsyncSessionStorage, async_memory_storage
 from .types import AppConfig, MfaRequired, Session, SignInResult, TokenPair, User
 
 __all__ = ["AsyncFoxLogin", "region_from_publishable_key"]
-
-
-class _Stored:
-    __slots__ = ("user", "refresh_token", "access_token", "expires_at")
-
-    def __init__(self, user: User, refresh_token: str, access_token: str, expires_at: float) -> None:
-        self.user = user
-        self.refresh_token = refresh_token
-        self.access_token = access_token
-        self.expires_at = expires_at
-
-    def to_json(self) -> str:
-        return json.dumps(
-            {
-                "user": self.user,
-                "refresh_token": self.refresh_token,
-                "access_token": self.access_token,
-                "expires_at": self.expires_at,
-            }
-        )
-
-    @classmethod
-    def from_json(cls, raw: str) -> "_Stored":
-        data = json.loads(raw)
-        return cls(data["user"], data["refresh_token"], data["access_token"], data["expires_at"])
 
 
 class AsyncFoxLogin:
@@ -51,6 +27,10 @@ class AsyncFoxLogin:
         await fox.sign_up(email=email, password=password, country="TR")
         await fox.verify_sign_up(email=email, code=code)
         token = await fox.get_token()  # send to your backend as "Bearer <token>"
+
+    Each user is stored in their country's region; the client sends every
+    call to the right region host by itself. ``base_url`` overrides the entry
+    host and ``region_hosts`` the region hosts (tests, self-hosting).
     """
 
     def __init__(
@@ -58,6 +38,7 @@ class AsyncFoxLogin:
         *,
         publishable_key: str,
         base_url: Optional[str] = None,
+        region_hosts: Optional[Mapping[str, str]] = None,
         storage: Optional[AsyncSessionStorage] = None,
         http_client: Optional[httpx.AsyncClient] = None,
     ) -> None:
@@ -73,6 +54,11 @@ class AsyncFoxLogin:
         self._listeners: Set[Listener] = set()
         self._session: Optional[_Stored] = None
         self._loaded = False
+        self._host_overrides = _regions.normalize_hosts(region_hosts)
+        self._config: Optional[AppConfig] = None
+        # Email -> host of its region (from sign-up or locate); mfa token -> host that issued it.
+        self._email_hosts: Dict[str, str] = {}
+        self._mfa_hosts: Dict[str, str] = {}
 
     async def aclose(self) -> None:
         """Closes the underlying HTTP client."""
@@ -127,29 +113,75 @@ class AsyncFoxLogin:
 
     # -- HTTP ------------------------------------------------------------
 
-    async def _get(self, path: str) -> Any:
+    async def _get(self, path: str, host: Optional[str] = None) -> Any:
         return await request_async(
             self._http,
             "GET",
-            f"{self.base_url}{path}",
+            f"{host or self.base_url}{path}",
             headers={"X-Fox-Publishable-Key": self._key},
         )
 
-    async def _post(self, path: str, body: Any) -> Any:
+    async def _post(self, path: str, body: Any, host: Optional[str] = None) -> Any:
         return await request_async(
             self._http,
             "POST",
-            f"{self.base_url}{path}",
+            f"{host or self.base_url}{path}",
             headers={"X-Fox-Publishable-Key": self._key},
             json_body=body,
         )
 
-    async def _save(self, user: User, token_pair: TokenPair) -> None:
+    # -- regions -------------------------------------------------------------
+
+    async def _config_or_none(self) -> Optional[AppConfig]:
+        try:
+            return await self.get_app_config()
+        except FoxLoginError:
+            return None
+
+    async def _host_of(self, region: str) -> str:
+        """Host of a region: an override, the application's map, or
+        ``https://<region>.auth.foxlogin.app``."""
+        override = self._host_overrides.get(region.upper())
+        if override:
+            return override
+        return _regions.host_from_config(await self._config_or_none(), region)
+
+    async def region_for_country(self, country: str) -> str:
+        """Which region a country's users are stored in, from the
+        application's map (Türkiye -> ``"TR"``, every other country ->
+        ``"EU"``)."""
+        return _regions.region_for_country(await self._config_or_none(), country)
+
+    async def _host_for_email(self, email: str) -> str:
+        """The region host where this address signs in (asks Fox Login once
+        per address and caches it)."""
+        key = _regions.email_key(email)
+        known = self._email_hosts.get(key)
+        if known:
+            return known
+        try:
+            answer = await self._post("/v1/client/locate", {"email": email})
+        except FoxLoginError as exc:
+            if exc.code in _regions.LOCATE_FATAL_CODES:
+                raise
+            return self.base_url  # older servers: single region
+        host = _regions.located_host(answer, self._host_overrides)
+        self._email_hosts[key] = host
+        return host
+
+    async def _session_host(self, session: Optional[_Stored]) -> str:
+        if session is None:
+            return self.base_url
+        return session.host or await self._host_of(session.user["region"])
+
+    async def _save(self, user: User, token_pair: TokenPair, host: Optional[str] = None) -> None:
+        current = self._session
         self._session = _Stored(
             user,
             token_pair["refresh_token"],
             token_pair["access_token"],
             time.time() + token_pair["expires_in"],
+            host or (current.host if current else None),
         )
         await self._storage.set(self._storage_key, self._session.to_json())
         self._emit()
@@ -174,59 +206,103 @@ class AsyncFoxLogin:
     ) -> Dict[str, str]:
         """Always resolves to ``{"status": "verification_sent"}``, even when the
         address already has an account. ``profile`` holds the values of the
-        application's user fields (see :meth:`get_app_config`)."""
+        application's user fields (see :meth:`get_app_config`).
+
+        The request goes to the region of ``country``, where the user is
+        stored. A malformed email (``invalid_email``) or ``profile["phone"]``
+        (``invalid_field``) raises :class:`FoxLoginError` with status ``0``
+        before anything is sent; ``details["field"]`` names the field."""
+        _regions.check_sign_up_input(email, profile)
         body: Dict[str, Any] = {"email": email, "password": password, "country": country}
         if name is not None:
             body["name"] = name
         if profile is not None:
             body["profile"] = profile
-        return await self._post("/v1/client/sign_up", body)
+        host = await self._host_of(await self.region_for_country(country))
+        try:
+            result = await self._post("/v1/client/sign_up", body, host)
+        except FoxLoginError as exc:
+            retry_host = _regions.wrong_region_host(exc, self._host_overrides)
+            if retry_host is None:
+                raise
+            host = retry_host
+            result = await self._post("/v1/client/sign_up", body, host)
+        self._email_hosts[_regions.email_key(email)] = host
+        return result if isinstance(result, dict) else {"status": "verification_sent"}
 
-    async def _complete_sign_in(self, path: str, body: Dict[str, Any]) -> SignInResult:
-        result: Union[Session, MfaRequired] = await self._post(path, body)
+    async def _complete_sign_in(self, path: str, body: Dict[str, Any], host: Optional[str] = None) -> SignInResult:
+        host = host or self.base_url
+        result: Union[Session, MfaRequired] = await self._post(path, body, host)
         if result.get("status") == "mfa_required":
+            self._mfa_hosts[result["mfa_token"]] = host
             return {"status": "mfa_required", "mfa_token": result["mfa_token"]}
         session: Session = result  # type: ignore[assignment]
-        await self._save(session["user"], session)
+        # The session belongs to the user's region (a Google sign-up may be created elsewhere).
+        region = session["user"].get("region") if isinstance(session.get("user"), dict) else None
+        await self._save(session["user"], session, await self._host_of(region) if region else host)
         return {"status": "signed_in", "user": session["user"]}
 
     async def verify_sign_up(self, *, email: str, code: str) -> SignInResult:
-        return await self._complete_sign_in("/v1/client/sign_up/verify", {"email": email, "code": code})
+        return await self._complete_sign_in(
+            "/v1/client/sign_up/verify", {"email": email, "code": code}, await self._host_for_email(email)
+        )
 
     async def sign_in(self, *, email: str, password: str) -> SignInResult:
-        return await self._complete_sign_in("/v1/client/sign_in", {"email": email, "password": password})
+        """Signs in at the region that holds the address (asked once per
+        address with ``/v1/client/locate``)."""
+        return await self._complete_sign_in(
+            "/v1/client/sign_in", {"email": email, "password": password}, await self._host_for_email(email)
+        )
 
     async def verify_mfa(self, *, mfa_token: str, code: str) -> User:
         """Second step when a sign-in returned ``mfa_required``: a TOTP or
-        recovery code."""
-        session: Session = await self._post("/v1/client/sign_in/mfa", {"mfa_token": mfa_token, "code": code})
-        await self._save(session["user"], session)
+        recovery code. Sent to the region that issued ``mfa_token``."""
+        host = self._mfa_hosts.get(mfa_token) or self.base_url
+        session: Session = await self._post(
+            "/v1/client/sign_in/mfa", {"mfa_token": mfa_token, "code": code}, host
+        )
+        self._mfa_hosts.pop(mfa_token, None)
+        await self._save(session["user"], session, host)
         return session["user"]
 
     async def send_sign_in_code(self, *, email: str) -> Dict[str, str]:
         """Emails a sign-in code. Always resolves to ``{"status": "code_sent"}``."""
-        return await self._post("/v1/client/sign_in/email_code", {"email": email})
+        return await self._post("/v1/client/sign_in/email_code", {"email": email}, await self._host_for_email(email))
 
     async def sign_in_with_code(self, *, email: str, code: str) -> SignInResult:
         """Signs in with the emailed code (passwordless)."""
-        return await self._complete_sign_in("/v1/client/sign_in/email_code/verify", {"email": email, "code": code})
+        return await self._complete_sign_in(
+            "/v1/client/sign_in/email_code/verify", {"email": email, "code": code}, await self._host_for_email(email)
+        )
 
     async def start_password_reset(self, *, email: str) -> Dict[str, str]:
         """Emails a password reset code. Always resolves to ``{"status": "code_sent"}``."""
-        return await self._post("/v1/client/password_reset", {"email": email})
+        return await self._post("/v1/client/password_reset", {"email": email}, await self._host_for_email(email))
 
     async def confirm_password_reset(self, *, email: str, code: str, password: str) -> SignInResult:
         """Sets the new password with the emailed code, ends all other
         sessions and signs in."""
         return await self._complete_sign_in(
-            "/v1/client/password_reset/confirm", {"email": email, "code": code, "password": password}
+            "/v1/client/password_reset/confirm",
+            {"email": email, "code": code, "password": password},
+            await self._host_for_email(email),
         )
 
     async def get_app_config(self) -> AppConfig:
         """The application's public configuration: name, region, which sign-in
         methods are on, the user fields the sign-up form should show
-        (``off`` / ``optional`` / ``required``) and the providers."""
-        return await self._get("/v1/client/app")
+        (``off`` / ``optional`` / ``required``), the providers and the
+        ``regions`` map. Fetched once and cached (a failed fetch is not)."""
+        if self._config is None:
+            self._config = await self._get("/v1/client/app")
+        return self._config
+
+    async def check_availability(self, *, field: str, value: str) -> Dict[str, Any]:
+        """Is this username or phone number valid and still free in the
+        application (all regions)? ``field`` is ``"username"`` or ``"phone"``;
+        returns ``{"field", "value" (normalised), "available"}``. Email
+        addresses can't be checked."""
+        return await self._post("/v1/client/check", {"field": field, "value": value})
 
     def google_sign_in_url(
         self, *, redirect_uri: str, state: Optional[str] = None, country: Optional[str] = None
@@ -238,13 +314,15 @@ class AsyncFoxLogin:
         Keep ``state`` (e.g. in the user's session) and compare it on return."""
         return google_sign_in_url(self.base_url, self._key, redirect_uri, state, country)
 
-    async def exchange_google_code(self, *, code: str) -> SignInResult:
+    async def exchange_google_code(self, *, code: str, region: Optional[str] = None) -> SignInResult:
         """On the redirect URI: exchanges the ``fox_code`` query parameter for a
-        session (``signed_in`` or ``mfa_required``). When the return carries
+        session (``signed_in`` or ``mfa_required``) at the ``fox_region``
+        query parameter's region (pass it as ``region``). When the return carries
         ``fox_status=country_required`` and ``fox_ticket`` instead, ask the
         user's country and call :meth:`complete_google_sign_up`; ``fox_error``
         means the sign-in did not finish."""
-        return await self._complete_sign_in("/v1/client/oauth/token", {"code": code})
+        host = await self._host_of(region) if region else self.base_url
+        return await self._complete_sign_in("/v1/client/oauth/token", {"code": code}, host)
 
     async def complete_google_sign_up(self, *, ticket: str, country: str) -> SignInResult:
         """New Google user: creates the account in the chosen country and signs in."""
@@ -283,23 +361,63 @@ class AsyncFoxLogin:
         session = self._session
         if session is None:
             return None
+        host = await self._session_host(session)
         try:
-            pair: TokenPair = await self._post("/v1/client/token", {"refresh_token": session.refresh_token})
+            pair: TokenPair = await self._post("/v1/client/token", {"refresh_token": session.refresh_token}, host)
         except FoxLoginError as exc:
             if exc.status == 401:
                 await self._clear()
                 return None
             raise
-        await self._save(session.user, pair)
+        await self._save(session.user, pair, host)
         return pair["access_token"]
 
+    async def get_profile(self) -> User:
+        """The signed-in user, fresh from the server, with their profile.
+        Raises ``signed_out`` (401) when nobody is signed in."""
+        return await self._profile_request("GET", None)
+
+    async def update_profile(
+        self, *, name: Union[str, None, Unset] = UNSET, profile: Optional[Dict[str, Any]] = None
+    ) -> User:
+        """The signed-in user changes their own details: ``name`` and the
+        application's user fields marked "user can edit". ``None`` (or ``""``)
+        removes a value unless the field is required; leave an argument out to
+        keep it. Errors: ``field_not_editable``, ``missing_field``,
+        ``invalid_field`` (400), ``field_taken`` (409); ``signed_out`` (401)
+        when nobody is signed in."""
+        body: Dict[str, Any] = {}
+        if not isinstance(name, Unset):
+            body["name"] = name
+        if profile is not None:
+            body["profile"] = profile
+        return await self._profile_request("PATCH", body)
+
+    async def _profile_request(self, method: str, body: Any) -> User:
+        token = await self.get_token()
+        if not token:
+            raise FoxLoginError(status=401, code="signed_out", message="Sign in first.")
+        user: User = await request_async(
+            self._http,
+            method,
+            f"{await self._session_host(self._session)}/v1/client/profile",
+            headers={"Authorization": f"Bearer {token}"},
+            json_body=body,
+        )
+        if self._session is not None:
+            self._session = self._session.with_user(user)
+            await self._storage.set(self._storage_key, self._session.to_json())
+            self._emit()
+        return user
+
     async def sign_out(self) -> None:
-        """Ends the session on the server and locally."""
+        """Ends the session on the server (at the user's region) and locally."""
         await self._ensure_loaded()
         session = self._session
+        host = await self._session_host(session)
         await self._clear()
         if session is not None:
             try:
-                await self._post("/v1/client/sign_out", {"refresh_token": session.refresh_token})
+                await self._post("/v1/client/sign_out", {"refresh_token": session.refresh_token}, host)
             except FoxLoginError:
                 pass  # already signed out locally; the server session expires on its own

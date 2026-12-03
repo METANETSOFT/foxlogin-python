@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.0 — 2026-12-04
+
+This release also brings the JavaScript SDK's 0.5.0 features; there was no Python 0.5.0.
+
+- Multi-region: users are stored in their country's region. `sign_up` sends to the region of
+  `country` (and retries once at the region a `wrong_region` answer names); `sign_in`, email
+  codes and password reset ask `/v1/client/locate` first; refresh, sign-out, 2FA and profile
+  calls go to the session's region; `exchange_google_code(code=, region=)` exchanges at
+  `fox_region`. New `region_for_country(country)` and the `region_hosts=` option.
+  `get_app_config()` is cached.
+- `get_profile()` and `update_profile(name=, profile=)`: the signed-in user reads and changes
+  their own details (only fields the application marks "user can edit"); `signed_out` (401)
+  when nobody is signed in.
+- `is_valid_email`, `is_valid_phone`, `normalize_phone`, `is_valid_username` (international phone
+  numbers with the country code) and `check_availability(field=, value=)` for usernames and
+  phone numbers. `sign_up` rejects a malformed email (`invalid_email`) or phone
+  (`invalid_field`) before sending. Both the sync and async clients.
+
 ## 0.4.0 — 2026-12-03
 
 - Google sign-in: `google_sign_in_url(redirect_uri=, state=, country=)`,

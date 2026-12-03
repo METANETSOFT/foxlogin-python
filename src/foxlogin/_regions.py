@@ -1,0 +1,97 @@
+"""Region routing helpers shared by the sync and async clients. Not part of
+the public API.
+
+Users are stored in their country's region (Türkiye -> TR, every other
+country -> EU). Sign-up goes to the country's region, sign-in and codes to the
+region that holds the address (``/v1/client/locate``), session calls to the
+user's region.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Mapping, Optional
+
+from .errors import FoxLoginError
+from .validate import is_valid_email, normalize_phone
+
+# Errors from /v1/client/locate that must reach the caller; any other failure
+# falls back to the entry host (older, single-region servers).
+LOCATE_FATAL_CODES = ("rate_limited", "invalid_publishable_key")
+
+
+def normalize_hosts(hosts: Optional[Mapping[str, str]]) -> Dict[str, str]:
+    """Region keys upper-cased, trailing slash stripped."""
+    return {k.upper(): v.rstrip("/") for k, v in (hosts or {}).items()}
+
+
+def default_host(region: str) -> str:
+    return f"https://{region.lower()}.auth.foxlogin.app"
+
+
+def host_from_config(config: Optional[Mapping[str, Any]], region: str) -> str:
+    r = region.upper()
+    hosts = ((config or {}).get("regions") or {}).get("hosts") or {}
+    host = hosts.get(r)
+    return host.rstrip("/") if isinstance(host, str) and host else default_host(r)
+
+
+def region_for_country(config: Optional[Mapping[str, Any]], country: str) -> str:
+    c = country.strip().upper()
+    regions = (config or {}).get("regions") or {}
+    mapped = (regions.get("countries") or {}).get(c)
+    if isinstance(mapped, str) and mapped:
+        return mapped.upper()
+    default = regions.get("default")
+    if isinstance(default, str) and default:
+        return default.upper()
+    return "TR" if c == "TR" else "EU"
+
+
+def email_key(email: str) -> str:
+    return email.strip().lower()
+
+
+def check_sign_up_input(email: str, profile: Optional[Mapping[str, Any]]) -> None:
+    """Rejects a malformed email or phone before anything is sent."""
+    if not is_valid_email(email):
+        raise FoxLoginError(
+            status=0, code="invalid_email", message="Enter a valid email address.", details={"field": "email"}
+        )
+    phone = (profile or {}).get("phone")
+    if isinstance(phone, str) and phone.strip() and normalize_phone(phone) is None:
+        raise FoxLoginError(
+            status=0,
+            code="invalid_field",
+            message="phone: an international number such as +905321234567.",
+            details={"field": "phone"},
+        )
+
+
+def wrong_region_host(exc: FoxLoginError, overrides: Mapping[str, str]) -> Optional[str]:
+    """For a ``wrong_region`` answer: the host to retry at, else ``None``."""
+    if exc.code != "wrong_region" or not isinstance(exc.details.get("host"), str):
+        return None
+    region = str(exc.details.get("region") or "").upper()
+    return overrides.get(region) or exc.details["host"].rstrip("/")
+
+
+def located_host(answer: Mapping[str, Any], overrides: Mapping[str, str]) -> str:
+    region = str(answer.get("region") or "").upper()
+    return overrides.get(region) or str(answer["host"]).rstrip("/")
+
+
+class Unset:
+    """Marker for "argument not given" where ``None`` has a meaning."""
+
+    _instance: Optional["Unset"] = None
+
+    def __new__(cls) -> "Unset":
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __repr__(self) -> str:  # pragma: no cover
+        return "UNSET"
+
+
+UNSET = Unset()

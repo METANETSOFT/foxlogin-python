@@ -89,3 +89,8 @@ def request_json(request: httpx.Request) -> Any:
     import json
 
     return json.loads(request.content)
+
+
+def call_to(calls: List[httpx.Request], path: str, index: int = -1) -> httpx.Request:
+    """The request sent to ``path`` (the last one by default)."""
+    return [c for c in calls if c.url.path == path][index]

@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from foxlogin import AsyncFoxLogin, FoxLoginError
-from .helpers import User, make_async_mock_transport, pair, request_json
+from .helpers import User, call_to, make_async_mock_transport, pair, request_json
 
 
 @pytest.mark.asyncio
@@ -152,6 +152,6 @@ async def test_google_code_exchange_country_step_profile_and_app_config() -> Non
     assert await fox.get_token() == "at7"
     assert (await fox.complete_google_sign_up(ticket="fxc_1", country="TR"))["user"]["country"] == "TR"
     await fox.sign_up(email="a@b.com", password="pw", country="TR", profile={"username": "ayse"})
-    assert request_json(calls[2])["profile"] == {"username": "ayse"}
+    assert request_json(call_to(calls, "/v1/client/sign_up"))["profile"] == {"username": "ayse"}
     assert (await fox.get_app_config())["sign_in"]["email_code"] is False
     await fox.aclose()

@@ -50,6 +50,42 @@ result = fox.confirm_password_reset(email=email, code=code, password=new_passwor
 Sessions live in memory by default. Pass `storage=` with your own `SessionStorage` (`get`/`set`/
 `remove`) to persist them — e.g. an encrypted file or keyring entry.
 
+### Where users are stored
+
+You never pick a region. Each user is stored in the region of the country they choose at
+sign-up (Türkiye → TR, every other country → EU), and the SDK sends every call to the right
+place: sign-up to the country's region, sign-in and codes to the region that has the address,
+session calls (refresh, sign-out, 2FA, profile) to the user's region. Your code is the same
+for every user. `fox.region_for_country("TR")` tells you the region; `region_hosts=` overrides
+the region hosts for tests and self-hosting.
+
+### Check input before sending
+
+```python
+from foxlogin import is_valid_email, is_valid_phone, is_valid_username, normalize_phone
+
+is_valid_email("ayse@anka.com.tr")         # True
+normalize_phone("+90 532 123 45 67")       # "+905321234567" (the country code is required)
+is_valid_phone("0532 123 45 67")           # False
+is_valid_username("ece_k")                 # True: 3-32 letters, digits, _ . -
+fox.check_availability(field="username", value="ece")  # {"available": True, ...}
+```
+
+`check_availability` works for usernames and phone numbers (unique in the application across
+all regions). Email addresses are never checked this way, so nobody can find out which
+addresses have accounts. `sign_up` raises `FoxLoginError` (`invalid_email`, or `invalid_field`
+for `profile["phone"]`, status 0) before sending a malformed email or phone.
+
+### Users edit their profile
+
+```python
+me = fox.get_profile()
+fox.update_profile(name="Ece", profile={"username": "ece"})  # only "user can edit" fields
+```
+
+`None` removes a value (unless the field is required); leave an argument out to keep it.
+Errors: `field_not_editable`, `missing_field`, `invalid_field` (400), `field_taken` (409).
+
 The same API is available as `asyncio`:
 
 ```python
@@ -73,7 +109,8 @@ url = fox.google_sign_in_url(redirect_uri="https://your.app/auth/callback", stat
 
 # https://your.app/auth/callback — compare `state` first, then:
 if "fox_code" in query:
-    result = fox.exchange_google_code(code=query["fox_code"])   # "signed_in" or "mfa_required"
+    # "signed_in" or "mfa_required"; the code is exchanged at the user's region (fox_region)
+    result = fox.exchange_google_code(code=query["fox_code"], region=query.get("fox_region"))
 elif query.get("fox_status") == "country_required":
     result = fox.complete_google_sign_up(ticket=query["fox_ticket"], country="TR")  # ask the user
 elif "fox_error" in query:

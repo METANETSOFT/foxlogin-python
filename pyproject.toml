@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "foxlogin"
-version = "0.4.0"
+version = "0.6.0"
 description = "Fox Login SDK for Python: sign-up, sign-in, sessions, token verification and the Management API. User data stays in its own region (EU, TR)."
 readme = "README.md"
 license = { text = "MIT" }
