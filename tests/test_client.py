@@ -160,3 +160,65 @@ def test_sign_out_clears_locally_even_if_the_server_call_fails() -> None:
     fox.sign_in(email="a@b.com", password="pw")
     fox.sign_out()
     assert fox.state["status"] == "signed_out"
+
+
+APP_CONFIG = {
+    "id": "app_1",
+    "name": "A",
+    "region": "EU",
+    "sign_in": {"password": True, "email_code": False},
+    "providers": {"google": {"enabled": True}},
+    "user_fields": {"fields": {"username": {"mode": "required", "editable": True}}, "custom": []},
+    "country_restriction": {"mode": "all", "countries": []},
+}
+
+
+def test_google_start_url_code_exchange_country_step_and_app_config() -> None:
+    def token_route(request: httpx.Request) -> dict:
+        return {"body": {"user": User, **pair(7)} if request_json(request)["code"] == "fx1" else {}}
+
+    transport, calls = make_mock_transport(
+        {
+            "/v1/client/oauth/token": token_route,
+            "/v1/client/oauth/complete": {"body": {"user": {**User, "country": "TR"}, **pair(8)}},
+            "/v1/client/app": {"body": APP_CONFIG},
+        }
+    )
+    fox = FoxLogin(publishable_key="pk_live_eu_x", http_client=httpx.Client(transport=transport))
+    url = httpx.URL(fox.google_sign_in_url(redirect_uri="https://a.example/cb", state="s1", country="TR"))
+    assert f"{url.scheme}://{url.host}{url.path}" == "https://eu.auth.foxlogin.app/v1/oauth/google/start"
+    assert url.params["publishable_key"] == "pk_live_eu_x"
+    assert url.params["redirect_uri"] == "https://a.example/cb"
+    assert url.params["state"] == "s1" and url.params["country"] == "TR"
+    assert "state" not in httpx.URL(fox.google_sign_in_url(redirect_uri="https://a.example/cb")).params
+
+    assert fox.exchange_google_code(code="fx1")["status"] == "signed_in"
+    assert fox.get_token() == "at7"
+    assert calls[0].headers["x-fox-publishable-key"] == "pk_live_eu_x"
+    result = fox.complete_google_sign_up(ticket="fxc_1", country="TR")
+    assert result["user"]["country"] == "TR"
+    assert request_json(calls[1]) == {"ticket": "fxc_1", "country": "TR"}
+
+    app = fox.get_app_config()
+    assert app["sign_in"]["email_code"] is False
+    assert app["user_fields"]["fields"]["username"]["mode"] == "required"
+    assert calls[2].method == "GET"
+
+
+def test_sign_up_sends_profile_and_field_errors_expose_details() -> None:
+    transport, calls = make_mock_transport(
+        {
+            "/v1/client/sign_up": lambda r: (
+                {"status": 202, "body": {"status": "verification_sent"}}
+                if request_json(r)["profile"]["username"] == "ayse"
+                else {"status": 409, "body": {"error": {"code": "field_taken", "message": "Taken", "details": {"field": "username"}}}}
+            )
+        }
+    )
+    fox = FoxLogin(publishable_key="pk_live_eu_x", http_client=httpx.Client(transport=transport))
+    fox.sign_up(email="a@b.com", password="pw", country="TR", profile={"username": "ayse", "plan": "pro"})
+    assert request_json(calls[0])["profile"] == {"username": "ayse", "plan": "pro"}
+    with pytest.raises(FoxLoginError) as info:
+        fox.sign_up(email="b@b.com", password="pw", country="TR", profile={"username": "taken"})
+    assert info.value.status == 409 and info.value.code == "field_taken"
+    assert info.value.details["field"] == "username"

@@ -7,13 +7,14 @@ import re
 import threading
 import time
 from typing import Any, Callable, Dict, Optional, Set, Union
+from urllib.parse import urlencode
 
 import httpx
 
 from ._http import request_sync
 from .errors import FoxLoginError
 from .storage import SessionStorage, memory_storage
-from .types import MfaRequired, Session, SignInResult, TokenPair, User
+from .types import AppConfig, MfaRequired, Session, SignInResult, TokenPair, User
 
 _REGION_RE = re.compile(r"^pk_(?:live|test)_([a-z]{2})_")
 
@@ -28,6 +29,18 @@ def region_from_publishable_key(key: str) -> str:
             message="The publishable key must look like pk_live_<region>_...",
         )
     return match.group(1)
+
+
+def google_sign_in_url(
+    base_url: str, publishable_key: str, redirect_uri: str, state: Optional[str] = None, country: Optional[str] = None
+) -> str:
+    """Builds ``{base_url}/v1/oauth/google/start?...``; shared by both clients."""
+    query: Dict[str, str] = {"publishable_key": publishable_key, "redirect_uri": redirect_uri}
+    if state:
+        query["state"] = state
+    if country:
+        query["country"] = country
+    return f"{base_url}/v1/oauth/google/start?{urlencode(query)}"
 
 
 SignedIn = Dict[str, Any]  # {"status": "signed_in", "user": User}
@@ -152,6 +165,14 @@ class FoxLogin:
 
     # -- HTTP ----------------------------------------------------------------
 
+    def _get(self, path: str) -> Any:
+        return request_sync(
+            self._http,
+            "GET",
+            f"{self.base_url}{path}",
+            headers={"X-Fox-Publishable-Key": self._key},
+        )
+
     def _post(self, path: str, body: Any) -> Any:
         return request_sync(
             self._http,
@@ -184,13 +205,22 @@ class FoxLogin:
     # -- public API ------------------------------------------------------
 
     def sign_up(
-        self, *, email: str, password: str, country: str, name: Optional[str] = None
+        self,
+        *,
+        email: str,
+        password: str,
+        country: str,
+        name: Optional[str] = None,
+        profile: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, str]:
         """Always resolves to ``{"status": "verification_sent"}``, even when the
-        address already has an account."""
+        address already has an account. ``profile`` holds the values of the
+        application's user fields (see :meth:`get_app_config`)."""
         body: Dict[str, Any] = {"email": email, "password": password, "country": country}
         if name is not None:
             body["name"] = name
+        if profile is not None:
+            body["profile"] = profile
         return self._post("/v1/client/sign_up", body)
 
     def _complete_sign_in(self, path: str, body: Dict[str, Any]) -> SignInResult:
@@ -232,6 +262,34 @@ class FoxLogin:
         return self._complete_sign_in(
             "/v1/client/password_reset/confirm", {"email": email, "code": code, "password": password}
         )
+
+    def get_app_config(self) -> AppConfig:
+        """The application's public configuration: name, region, which sign-in
+        methods are on, the user fields the sign-up form should show
+        (``off`` / ``optional`` / ``required``) and the providers."""
+        return self._get("/v1/client/app")
+
+    def google_sign_in_url(
+        self, *, redirect_uri: str, state: Optional[str] = None, country: Optional[str] = None
+    ) -> str:
+        """The URL that starts Google sign-in; redirect the browser to it.
+        ``redirect_uri`` must be one of the application's redirect URLs. Fox
+        Login picks the Google app itself (its own, or the application's own
+        when set up in the dashboard), so this URL is the same in both modes.
+        Keep ``state`` (e.g. in the user's session) and compare it on return."""
+        return google_sign_in_url(self.base_url, self._key, redirect_uri, state, country)
+
+    def exchange_google_code(self, *, code: str) -> SignInResult:
+        """On the redirect URI: exchanges the ``fox_code`` query parameter for a
+        session (``signed_in`` or ``mfa_required``). When the return carries
+        ``fox_status=country_required`` and ``fox_ticket`` instead, ask the
+        user's country and call :meth:`complete_google_sign_up`; ``fox_error``
+        means the sign-in did not finish."""
+        return self._complete_sign_in("/v1/client/oauth/token", {"code": code})
+
+    def complete_google_sign_up(self, *, ticket: str, country: str) -> SignInResult:
+        """New Google user: creates the account in the chosen country and signs in."""
+        return self._complete_sign_in("/v1/client/oauth/complete", {"ticket": ticket, "country": country})
 
     def get_token(self) -> Optional[str]:
         """A valid access token, refreshed first when it expires within 60

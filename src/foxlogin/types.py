@@ -9,6 +9,11 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
 
+try:  # Python 3.11+
+    from typing import NotRequired
+except ImportError:  # pragma: no cover - Python 3.9/3.10
+    from typing_extensions import NotRequired
+
 Region = str
 
 
@@ -23,6 +28,8 @@ class User(TypedDict):
     labels: Dict[str, str]
     created_at: str
     last_sign_in_at: Optional[str]
+    profile: NotRequired[Dict[str, Any]]
+    """Values of the application's user fields (username, phone, custom fields...)."""
 
 
 class TokenPair(TypedDict):
@@ -77,3 +84,50 @@ class Application(TypedDict):
     country_restriction: CountryRestriction
     publishable_key: str
     created_at: str
+
+
+FieldMode = Literal["off", "optional", "required"]
+
+
+class FieldRule(TypedDict):
+    mode: FieldMode
+    editable: bool
+
+
+class CustomField(TypedDict):
+    key: str
+    label: str
+    type: Literal["text", "number", "date", "boolean", "select", "url"]
+    mode: FieldMode
+    editable: bool
+    options: NotRequired[List[str]]
+
+
+class UserFields(TypedDict):
+    fields: Dict[str, FieldRule]
+    custom: List[CustomField]
+
+
+class SignInMethods(TypedDict):
+    password: bool
+    email_code: bool
+
+
+class ProviderState(TypedDict):
+    enabled: bool
+
+
+class Providers(TypedDict):
+    google: ProviderState
+
+
+class AppConfig(TypedDict):
+    """Public configuration of an application (``GET /v1/client/app``)."""
+
+    id: str
+    name: str
+    region: str
+    sign_in: SignInMethods
+    providers: Providers
+    user_fields: UserFields
+    country_restriction: CountryRestriction

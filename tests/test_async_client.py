@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from foxlogin import AsyncFoxLogin, FoxLoginError
-from .helpers import User, make_async_mock_transport, pair
+from .helpers import User, make_async_mock_transport, pair, request_json
 
 
 @pytest.mark.asyncio
@@ -130,4 +130,28 @@ async def test_mfa_required_is_returned_nothing_stored_and_verify_mfa_finishes_s
     user = await fox.verify_mfa(mfa_token=result["mfa_token"], code="123456")
     assert user["id"] == "usr_eu_1"
     assert await fox.get_token() == "at9"
+    await fox.aclose()
+
+
+@pytest.mark.asyncio
+async def test_google_code_exchange_country_step_profile_and_app_config() -> None:
+    transport, calls = make_async_mock_transport(
+        {
+            "/v1/client/oauth/token": {"body": {"user": User, **pair(7)}},
+            "/v1/client/oauth/complete": {"body": {"user": {**User, "country": "TR"}, **pair(8)}},
+            "/v1/client/sign_up": {"status": 202, "body": {"status": "verification_sent"}},
+            "/v1/client/app": {"body": {"id": "app_1", "sign_in": {"password": True, "email_code": False}}},
+        }
+    )
+    fox = AsyncFoxLogin(publishable_key="pk_live_eu_x", http_client=httpx.AsyncClient(transport=transport))
+    assert fox.google_sign_in_url(redirect_uri="https://a.example/cb").startswith(
+        "https://eu.auth.foxlogin.app/v1/oauth/google/start?publishable_key=pk_live_eu_x&redirect_uri=https%3A%2F%2Fa.example%2Fcb"
+    )
+    assert (await fox.exchange_google_code(code="fx1"))["status"] == "signed_in"
+    assert request_json(calls[0]) == {"code": "fx1"}
+    assert await fox.get_token() == "at7"
+    assert (await fox.complete_google_sign_up(ticket="fxc_1", country="TR"))["user"]["country"] == "TR"
+    await fox.sign_up(email="a@b.com", password="pw", country="TR", profile={"username": "ayse"})
+    assert request_json(calls[2])["profile"] == {"username": "ayse"}
+    assert (await fox.get_app_config())["sign_in"]["email_code"] is False
     await fox.aclose()

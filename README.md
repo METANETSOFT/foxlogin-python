@@ -62,6 +62,39 @@ if result["status"] == "mfa_required":
 token = await fox.get_token()
 ```
 
+### Sign in with Google
+
+```python
+import secrets
+
+# Sign-in page: redirect the browser (the redirect URI must be listed under Redirect URLs).
+state = secrets.token_urlsafe(16)                 # keep it in the user's session
+url = fox.google_sign_in_url(redirect_uri="https://your.app/auth/callback", state=state)
+
+# https://your.app/auth/callback — compare `state` first, then:
+if "fox_code" in query:
+    result = fox.exchange_google_code(code=query["fox_code"])   # "signed_in" or "mfa_required"
+elif query.get("fox_status") == "country_required":
+    result = fox.complete_google_sign_up(ticket=query["fox_ticket"], country="TR")  # ask the user
+elif "fox_error" in query:
+    ...                                           # e.g. "access_denied"
+```
+
+Whether Google shows Fox Login's app or your own Google app is set in the dashboard; the code is
+the same in both cases.
+
+### Sign-up fields
+
+```python
+app = fox.get_app_config()   # sign-in methods, providers and user fields of the application
+# app["user_fields"]["fields"]["username"]["mode"] == "required" -> show a required username input
+fox.sign_up(email=email, password=password, country="TR", profile={"username": "ayse", "plan": "pro"})
+```
+
+A missing or invalid field raises `FoxLoginError` with code `missing_field` / `invalid_field`
+(400) or `field_taken` (409); `err.details["field"]` names the field. A sign-in method that is
+off answers `method_disabled` (403).
+
 ## Server: check tokens and manage users
 
 ```python
