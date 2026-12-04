@@ -23,9 +23,26 @@ from .storage import (
     memory_storage,
 )
 from .validate import is_valid_email, is_valid_phone, is_valid_username, normalize_phone
-from .types import AppConfig, Application, CustomField, FieldRule, MfaRequired, Session, SessionClaims, SignInResult, TokenPair, User
+from .types import (
+    AppConfig,
+    Application,
+    CustomField,
+    FieldRule,
+    GoogleCountryRequired,
+    GoogleProfileRequired,
+    GoogleRedirectResult,
+    IpCheck,
+    MfaRequired,
+    Session,
+    SessionClaims,
+    SignInResult,
+    TokenPair,
+    TotpEnabled,
+    TotpSetup,
+    User,
+)
 
-__version__ = "0.6.0"
+__version__ = "0.9.0"
 
 __all__ = [
     "__version__",
@@ -53,6 +70,12 @@ __all__ = [
     "CustomField",
     "MfaRequired",
     "SignInResult",
+    "GoogleCountryRequired",
+    "GoogleProfileRequired",
+    "GoogleRedirectResult",
+    "IpCheck",
+    "TotpSetup",
+    "TotpEnabled",
     "is_valid_email",
     "is_valid_phone",
     "is_valid_username",

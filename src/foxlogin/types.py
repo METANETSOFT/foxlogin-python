@@ -45,16 +45,68 @@ class Session(TokenPair):
 
 
 class MfaRequired(TypedDict):
-    """Returned instead of a session when the user has two-factor authentication on."""
+    """Returned instead of a session when the user has two-factor
+    authentication on (``mfa_required``) or the application requires it and
+    the user has none yet (``mfa_setup_required``)."""
 
-    status: Literal["mfa_required"]
+    status: Literal["mfa_required", "mfa_setup_required"]
     mfa_token: str
 
 
 SignedInResult = Dict[str, Any]  # {"status": "signed_in", "user": User}
-MfaRequiredResult = Dict[str, Any]  # {"status": "mfa_required", "mfa_token": str}
+MfaRequiredResult = Dict[str, Any]  # {"status": "mfa_required" | "mfa_setup_required", "mfa_token": str}
 SignInResult = Union[SignedInResult, MfaRequiredResult]
-"""Result of a sign-in step: the signed-in user, or a second factor to ask for."""
+"""Result of a sign-in step:
+
+- ``signed_in``: done (``user``).
+- ``mfa_required``: ask for the 6-digit (or recovery) code, then ``verify_mfa``.
+- ``mfa_setup_required``: the application requires 2FA and this user has none
+  yet: show the QR from ``setup_totp(mfa_token=...)``, then
+  ``enable_totp(code=..., mfa_token=...)`` signs in.
+"""
+
+
+class GoogleCountryRequired(TypedDict):
+    """A new Google user must choose their country."""
+
+    status: Literal["country_required"]
+    ticket: str
+
+
+class GoogleProfileRequired(TypedDict):
+    """A new Google user must fill in the application's required fields
+    (``fields``), and the country when ``country`` is ``None``."""
+
+    status: Literal["profile_required"]
+    ticket: str
+    fields: List[str]
+    country: Optional[str]
+
+
+GoogleRedirectResult = Union[SignedInResult, MfaRequiredResult, GoogleCountryRequired, GoogleProfileRequired]
+"""What ``handle_redirect`` returns for a Fox Login return URL."""
+
+
+class TotpSetup(TypedDict):
+    secret: str
+    otpauth_url: str
+    """``otpauth://`` URL to show as a QR code."""
+
+
+class TotpEnabled(TypedDict):
+    recovery_codes: List[str]
+    """One-time recovery codes; empty when the application turned them off."""
+    user: Optional[User]
+    """With ``mfa_token``: the user the waiting sign-in signed in."""
+
+
+class IpCheck(TypedDict):
+    """``check_ip()``: the visitor's IP country and what the application allows from there."""
+
+    country: Optional[str]
+    sign_up_allowed: bool
+    sign_in_allowed: bool
+    ip_check: bool
 
 
 class SessionClaims(TypedDict):

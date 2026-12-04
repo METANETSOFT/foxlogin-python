@@ -14,7 +14,8 @@ from ._regions import UNSET, Unset
 from .client import AuthState, Listener, _Stored, google_sign_in_url, region_from_publishable_key  # re-exported helpers
 from .errors import FoxLoginError
 from .storage import AsyncSessionStorage, async_memory_storage
-from .types import AppConfig, MfaRequired, Session, SignInResult, TokenPair, User
+from .types import AppConfig, GoogleRedirectResult, IpCheck, MfaRequired, Session, SignInResult, TokenPair, TotpEnabled, TotpSetup, User
+from .validate import normalize_phone
 
 __all__ = ["AsyncFoxLogin", "region_from_publishable_key"]
 
@@ -169,6 +170,23 @@ class AsyncFoxLogin:
         self._email_hosts[key] = host
         return host
 
+    async def _host_for_phone(self, phone: str) -> str:
+        """The region host of the user with this phone number (SMS sign-in),
+        asked once per number and cached like email addresses."""
+        key = _regions.phone_key(phone)
+        known = self._email_hosts.get(key)
+        if known:
+            return known
+        try:
+            answer = await self._post("/v1/client/locate", {"phone": phone})
+        except FoxLoginError as exc:
+            if exc.code in _regions.LOCATE_FATAL_CODES:
+                raise
+            return self.base_url  # older servers: single region
+        host = _regions.located_host(answer, self._host_overrides)
+        self._email_hosts[key] = host
+        return host
+
     async def _session_host(self, session: Optional[_Stored]) -> str:
         if session is None:
             return self.base_url
@@ -233,9 +251,10 @@ class AsyncFoxLogin:
     async def _complete_sign_in(self, path: str, body: Dict[str, Any], host: Optional[str] = None) -> SignInResult:
         host = host or self.base_url
         result: Union[Session, MfaRequired] = await self._post(path, body, host)
-        if result.get("status") == "mfa_required":
+        step = _regions.sign_in_step(result)
+        if step:
             self._mfa_hosts[result["mfa_token"]] = host
-            return {"status": "mfa_required", "mfa_token": result["mfa_token"]}
+            return {"status": step, "mfa_token": result["mfa_token"]}
         session: Session = result  # type: ignore[assignment]
         # The session belongs to the user's region (a Google sign-up may be created elsewhere).
         region = session["user"].get("region") if isinstance(session.get("user"), dict) else None
@@ -264,6 +283,74 @@ class AsyncFoxLogin:
         self._mfa_hosts.pop(mfa_token, None)
         await self._save(session["user"], session, host)
         return session["user"]
+
+    # -- two-factor ------------------------------------------------------
+
+    async def setup_totp(self, *, mfa_token: Optional[str] = None) -> TotpSetup:
+        """Starts two-factor setup: returns ``{"secret", "otpauth_url"}`` (show
+        the URL as a QR code). For the signed-in user, or with ``mfa_token``
+        from ``mfa_setup_required`` during a sign-in in an application that
+        requires 2FA. Not active until :meth:`enable_totp`."""
+        answer = await self._mfa_call("/v1/client/mfa/totp/setup", {}, mfa_token)
+        return {"secret": answer["secret"], "otpauth_url": answer["otpauth_url"]}
+
+    async def enable_totp(self, *, code: str, mfa_token: Optional[str] = None) -> TotpEnabled:
+        """Turns 2FA on with the first code from the authenticator app. Returns
+        ``{"recovery_codes", "user"}``: the one-time recovery codes (empty when
+        the application turned them off; show them once) and, with
+        ``mfa_token``, the user the waiting sign-in signed in (else ``None``)."""
+        answer = await self._mfa_call("/v1/client/mfa/totp/enable", {"code": code}, mfa_token) or {}
+        user: Optional[User] = None
+        if mfa_token and answer.get("user") and answer.get("access_token"):
+            host = self._mfa_hosts.pop(mfa_token, None) or self.base_url
+            await self._save(answer["user"], answer, host)
+            user = answer["user"]
+        return {"recovery_codes": list(answer.get("recovery_codes") or []), "user": user}
+
+    async def disable_totp(self, *, code: str) -> None:
+        """Turns 2FA off for the signed-in user; needs a current code (or a
+        recovery code)."""
+        await self._mfa_call("/v1/client/mfa/totp/disable", {"code": code})
+
+    async def _mfa_call(self, path: str, body: Dict[str, Any], mfa_token: Optional[str] = None) -> Any:
+        """A 2FA call with the access token, or (during a sign-in) with the
+        setup ``mfa_token`` at the region that issued it."""
+        if mfa_token:
+            host = self._mfa_hosts.get(mfa_token) or self.base_url
+            return await self._post(path, {**body, "mfa_token": mfa_token}, host)
+        token = await self.get_token()
+        if not token:
+            raise FoxLoginError(status=401, code="signed_out", message="Sign in first.")
+        return await request_async(
+            self._http,
+            "POST",
+            f"{await self._session_host(self._session)}{path}",
+            headers={"X-Fox-Publishable-Key": self._key, "Authorization": f"Bearer {token}"},
+            json_body=body,
+        )
+
+    # -- SMS ---------------------------------------------------------------
+
+    async def send_sms_code(self, *, phone: str) -> Dict[str, str]:
+        """SMS sign-in, step 1: sends a 6-digit code to the user with this
+        phone number (international format, e.g. ``"+905321234567"``). Always
+        resolves to ``{"status": "code_sent"}``, also when no account has the
+        number. A malformed number raises ``invalid_field`` (status ``0``)
+        before anything is sent. Needs SMS sign-in on for the application."""
+        normalized = normalize_phone(phone)
+        if normalized is None:
+            raise _regions.invalid_phone()
+        return await self._post("/v1/client/sign_in/sms", {"phone": normalized}, await self._host_for_phone(normalized))
+
+    async def sign_in_with_sms(self, *, phone: str, code: str) -> SignInResult:
+        """SMS sign-in, step 2: the code from the SMS signs the user in (or
+        asks for 2FA)."""
+        normalized = normalize_phone(phone) or phone
+        return await self._complete_sign_in(
+            "/v1/client/sign_in/sms/verify",
+            {"phone": normalized, "code": code},
+            await self._host_for_phone(normalized),
+        )
 
     async def send_sign_in_code(self, *, email: str) -> Dict[str, str]:
         """Emails a sign-in code. Always resolves to ``{"status": "code_sent"}``."""
@@ -297,6 +384,14 @@ class AsyncFoxLogin:
             self._config = await self._get("/v1/client/app")
         return self._config
 
+    async def check_ip(self) -> IpCheck:
+        """The visitor's IP country and whether the application lets them sign
+        up / sign in from there: ``{"country", "sign_up_allowed",
+        "sign_in_allowed", "ip_check"}`` (``country`` is ``None`` when
+        unknown). The server enforces it anyway (``ip_country_not_allowed``,
+        403). Fox Login sees the IP of the machine that makes the call."""
+        return _regions.ip_check(await self._get("/v1/client/ip") or {})
+
     async def check_availability(self, *, field: str, value: str) -> Dict[str, Any]:
         """Is this username or phone number valid and still free in the
         application (all regions)? ``field`` is ``"username"`` or ``"phone"``;
@@ -316,7 +411,7 @@ class AsyncFoxLogin:
 
     async def exchange_google_code(self, *, code: str, region: Optional[str] = None) -> SignInResult:
         """On the redirect URI: exchanges the ``fox_code`` query parameter for a
-        session (``signed_in`` or ``mfa_required``) at the ``fox_region``
+        session (``signed_in``, ``mfa_required`` or ``mfa_setup_required``) at the ``fox_region``
         query parameter's region (pass it as ``region``). When the return carries
         ``fox_status=country_required`` and ``fox_ticket`` instead, ask the
         user's country and call :meth:`complete_google_sign_up`; ``fox_error``
@@ -324,9 +419,35 @@ class AsyncFoxLogin:
         host = await self._host_of(region) if region else self.base_url
         return await self._complete_sign_in("/v1/client/oauth/token", {"code": code}, host)
 
-    async def complete_google_sign_up(self, *, ticket: str, country: str) -> SignInResult:
-        """New Google user: creates the account in the chosen country and signs in."""
-        return await self._complete_sign_in("/v1/client/oauth/complete", {"ticket": ticket, "country": country})
+    async def handle_redirect(self, url: str, *, state: Optional[str] = None) -> Optional[GoogleRedirectResult]:
+        """Call on the page Google sign-in returns to, with its full URL.
+        ``None`` when the URL is not a Fox Login return; otherwise signs in
+        (``signed_in`` / ``mfa_required`` / ``mfa_setup_required``) or, for a
+        new user, asks first: ``country_required`` or ``profile_required``
+        (``fields``, ``country`` or ``None``); then call
+        :meth:`complete_google_sign_up`. Pass the ``state`` you kept to have it
+        compared (``invalid_state``). Raises :class:`FoxLoginError` with the
+        code from ``fox_error`` when the sign-in did not finish."""
+        parsed = _regions.parse_google_redirect(url, state)
+        if parsed is None or parsed["status"] != "code":
+            return parsed
+        return await self.exchange_google_code(code=parsed["code"] or "", region=parsed["region"])
+
+    async def complete_google_sign_up(
+        self, *, ticket: str, country: Optional[str] = None, profile: Optional[Dict[str, Any]] = None
+    ) -> SignInResult:
+        """New Google user: creates the account and signs in. ``country`` is
+        needed unless the redirect carried one; ``profile`` holds the required
+        fields from ``profile_required``. A malformed ``profile["phone"]``
+        raises ``invalid_field`` before sending; field errors can be fixed and
+        sent again with the same ticket."""
+        _regions.check_profile_phone(profile)
+        body: Dict[str, Any] = {"ticket": ticket}
+        if country is not None:
+            body["country"] = country
+        if profile is not None:
+            body["profile"] = profile
+        return await self._complete_sign_in("/v1/client/oauth/complete", body)
 
     async def get_token(self) -> Optional[str]:
         """A valid access token, refreshed first when it expires within 60

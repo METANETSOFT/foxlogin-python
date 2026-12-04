@@ -25,6 +25,8 @@ result = fox.sign_in(email=email, password=password)
 if result["status"] == "mfa_required":
     code = input("Enter your 6-digit code: ")
     user = fox.verify_mfa(mfa_token=result["mfa_token"], code=code)
+elif result["status"] == "mfa_setup_required":
+    ...  # the application requires 2FA: see "Two-factor authentication" below
 else:
     user = result["user"]
 
@@ -36,8 +38,8 @@ token = fox.get_token()
 fox.sign_out()
 ```
 
-Passwordless sign-in and password reset follow the same `{"status": "signed_in" | "mfa_required"}`
-shape:
+Passwordless sign-in and password reset follow the same
+`{"status": "signed_in" | "mfa_required" | "mfa_setup_required"}` shape:
 
 ```python
 fox.send_sign_in_code(email=email)                             # always "code_sent"
@@ -107,18 +109,66 @@ import secrets
 state = secrets.token_urlsafe(16)                 # keep it in the user's session
 url = fox.google_sign_in_url(redirect_uri="https://your.app/auth/callback", state=state)
 
-# https://your.app/auth/callback — compare `state` first, then:
-if "fox_code" in query:
-    # "signed_in" or "mfa_required"; the code is exchanged at the user's region (fox_region)
-    result = fox.exchange_google_code(code=query["fox_code"], region=query.get("fox_region"))
-elif query.get("fox_status") == "country_required":
-    result = fox.complete_google_sign_up(ticket=query["fox_ticket"], country="TR")  # ask the user
-elif "fox_error" in query:
-    ...                                           # e.g. "access_denied"
+# https://your.app/auth/callback — pass the full URL and the state you kept.
+# None when the URL is not a Fox Login return; a "fox_error" (e.g. "access_denied") raises
+# FoxLoginError. A code is exchanged at the user's region (fox_region) by itself.
+result = fox.handle_redirect(request_url, state=state)
+if result and result["status"] == "country_required":
+    result = fox.complete_google_sign_up(ticket=result["ticket"], country="TR")  # ask the user
+elif result and result["status"] == "profile_required":
+    # The application requires fields Google doesn't give (result["fields"], e.g. ["username"]).
+    # Ask for them (and the country when result["country"] is None); fix errors and send again.
+    result = fox.complete_google_sign_up(
+        ticket=result["ticket"], country=result["country"] or "TR", profile={"username": "ada"}
+    )
+elif result and result["status"] == "mfa_required":
+    user = fox.verify_mfa(mfa_token=result["mfa_token"], code=code)
 ```
+
+`exchange_google_code(code=..., region=...)` still exchanges a `fox_code` you read yourself.
 
 Whether Google shows Fox Login's app or your own Google app is set in the dashboard; the code is
 the same in both cases.
+
+### Sign in with an SMS code
+
+```python
+# Dashboard › Login settings › SMS. Users need a phone number in their profile.
+fox.send_sms_code(phone="+905321234567")   # a malformed number raises invalid_field first
+result = fox.sign_in_with_sms(phone="+905321234567", code=code)  # like sign_in
+```
+
+### Only some countries (IP check)
+
+```python
+# Dashboard › Login settings › General: "Only listed countries" + IP check (sign-up, sign-in).
+ip = fox.check_ip()  # {"country": "US", "sign_up_allowed": False, "sign_in_allowed": True, "ip_check": True}
+if not ip["sign_up_allowed"]:
+    show_message("Sign-up is not available in your country.")
+# The server refuses anyway with FoxLoginError code "ip_country_not_allowed" (403).
+```
+
+Fox Login sees the IP of the machine that makes the call.
+
+### Two-factor authentication
+
+```python
+# The signed-in user turns 2FA on in their settings:
+setup = fox.setup_totp()                     # show setup["otpauth_url"] as a QR code
+codes = fox.enable_totp(code=code)["recovery_codes"]  # first code from the app; show once
+fox.disable_totp(code=code)
+
+# Application policy "required" (dashboard › Login settings › 2FA): a user without 2FA
+# sets it up during sign-in, before getting a session.
+result = fox.sign_in(email=email, password=password)
+if result["status"] == "mfa_setup_required":
+    setup = fox.setup_totp(mfa_token=result["mfa_token"])
+    done = fox.enable_totp(code=code, mfa_token=result["mfa_token"])  # signed in
+    user, codes = done["user"], done["recovery_codes"]
+```
+
+`recovery_codes` is empty when the application turned recovery codes off. `AsyncFoxLogin` has
+the same methods (`await fox.setup_totp()` ...).
 
 ### Sign-up fields
 

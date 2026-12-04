@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.0 — 2026-12-04
+
+Brings the Python SDK up to the JavaScript SDK 0.7.0-0.9.0 (sync and async clients).
+
+- Two-factor: `setup_totp()`, `enable_totp(code=...)`, `disable_totp(code=...)`. Sign-in can
+  return `mfa_setup_required` (application policy "required"); `setup_totp(mfa_token=...)` and
+  `enable_totp(code=..., mfa_token=...)` then finish the sign-in. `recovery_codes` is empty when
+  the application turned them off.
+- Google: new `handle_redirect(url, state=...)` reads the return URL (state check, `fox_error`,
+  code exchange at `fox_region`) and returns `profile_required` with `fields` (and `country`)
+  when the application requires fields Google does not give. `complete_google_sign_up` takes
+  `profile`, `country` is optional, and a malformed `profile["phone"]` raises `invalid_field`
+  before sending.
+- `check_ip()`: the visitor's IP country and whether the application allows sign-up and
+  sign-in from there. The server refuses with `ip_country_not_allowed` (403).
+- `send_sms_code(phone=...)` and `sign_in_with_sms(phone=..., code=...)`: passwordless sign-in
+  with an SMS code, sent to the region of the user with that phone number.
+
 ## 0.6.0 — 2026-12-04
 
 This release also brings the JavaScript SDK's 0.5.0 features; there was no Python 0.5.0.
