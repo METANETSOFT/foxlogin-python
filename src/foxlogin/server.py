@@ -2,66 +2,107 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 import threading
 import time
-from typing import Any, Dict, Optional
-from urllib.parse import quote
+from typing import Any, Dict, List, Mapping, Optional
+from urllib.parse import quote, urlencode
 
 import httpx
-import jwt
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from jwt import PyJWK
 
+from ._flows import without_none
 from ._http import request_sync
 from .errors import FoxLoginError
-from .types import Application, SessionClaims, User
+from .types import Application, Passkey, Provider, SessionClaims, User, UserBatch, UserInvitation
 
 ISSUER = "https://api.foxlogin.app"
 DEFAULT_JWKS_URL = f"{ISSUER}/.well-known/jwks.json"
-_ALGORITHMS = ["EdDSA"]
+_ALGORITHMS = ("EdDSA", "ML-DSA-44")
 _JWKS_CACHE_SECONDS = 3600.0
+_REFETCH_COOLDOWN_SECONDS = 30.0
+_LEEWAY_SECONDS = 60
+_ML_DSA_44_PUBLIC_KEY_BYTES = 1312
+_ML_DSA_44_SIGNATURE_BYTES = 2420
+
+# A key as the SDK keeps it: a JWK dict, or a ``jwt.PyJWK`` (EdDSA only).
+_Key = Any
+
+
+def _invalid(message: str) -> FoxLoginError:
+    return FoxLoginError(status=401, code="invalid_token", message=message)
+
+
+def _b64url_decode(value: str, what: str) -> bytes:
+    if not isinstance(value, str) or "=" in value:
+        raise _invalid(f"The {what} is not base64url.")
+    try:
+        return base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+    except (binascii.Error, ValueError) as cause:
+        raise _invalid(f"The {what} is not base64url.") from cause
+
+
+def _json_part(value: str, what: str) -> Dict[str, Any]:
+    try:
+        parsed = json.loads(_b64url_decode(value, what).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as cause:
+        raise _invalid(f"The token's {what} is not JSON.") from cause
+    if not isinstance(parsed, dict):
+        raise _invalid(f"The token's {what} is not a JSON object.")
+    return parsed
+
+
+def _keys_by_kid(document: Any) -> Dict[str, _Key]:
+    """``{"keys": [...]}`` -> kid -> JWK dict. Keys without a kid are left out."""
+    out: Dict[str, _Key] = {}
+    for raw in document.get("keys", []) if isinstance(document, dict) else []:
+        if isinstance(raw, PyJWK):
+            if raw.key_id:
+                out[raw.key_id] = raw
+        elif isinstance(raw, dict) and isinstance(raw.get("kid"), str) and raw["kid"]:
+            out[raw["kid"]] = raw
+    return out
 
 
 class _JWKSCache:
-    """Caches JWKS keys per URL for an hour; refetches once on an unknown kid."""
+    """Caches the key set per URL for an hour; refetches once on an unknown
+    kid, at most every 30 seconds."""
 
-    def __init__(self, ttl: float = _JWKS_CACHE_SECONDS) -> None:
+    def __init__(self, ttl: float = _JWKS_CACHE_SECONDS, cooldown: float = _REFETCH_COOLDOWN_SECONDS) -> None:
         self._ttl = ttl
+        self._cooldown = cooldown
         self._lock = threading.Lock()
-        self._entries: Dict[str, "tuple[Dict[str, PyJWK], float]"] = {}
+        self._entries: Dict[str, "tuple[Dict[str, _Key], float]"] = {}
 
-    def get_key(self, url: str, kid: Optional[str], http_client: httpx.Client) -> PyJWK:
+    def get_key(self, url: str, kid: str, http_client: httpx.Client) -> _Key:
         with self._lock:
             entry = self._entries.get(url)
         now = time.monotonic()
         if entry is not None:
             keys, fetched_at = entry
-            if now - fetched_at < self._ttl:
-                found = self._pick(keys, kid)
+            age = now - fetched_at
+            if age < self._ttl:
+                found = keys.get(kid)
                 if found is not None:
                     return found
+                if age < self._cooldown:
+                    # Just fetched: an unknown kid is not a reason to ask again yet.
+                    raise _invalid(f"No signing key for kid={kid!r}.")
         # No cache, expired, or unknown kid: (re)fetch once.
         keys = self._fetch(url, http_client)
         with self._lock:
             self._entries[url] = (keys, now)
-        found = self._pick(keys, kid)
+        found = keys.get(kid)
         if found is None:
-            raise FoxLoginError(
-                status=401,
-                code="invalid_token",
-                message=f"No signing key for kid={kid!r}.",
-            )
+            raise _invalid(f"No signing key for kid={kid!r}.")
         return found
 
     @staticmethod
-    def _pick(keys: Dict[str, PyJWK], kid: Optional[str]) -> Optional[PyJWK]:
-        if kid is not None:
-            return keys.get(kid)
-        if len(keys) == 1:
-            return next(iter(keys.values()))
-        return None
-
-    @staticmethod
-    def _fetch(url: str, http_client: httpx.Client) -> Dict[str, PyJWK]:
+    def _fetch(url: str, http_client: httpx.Client) -> Dict[str, _Key]:
         try:
             response = http_client.get(url)
             response.raise_for_status()
@@ -74,42 +115,125 @@ class _JWKSCache:
                 retryable=True,
             ) from cause
         except ValueError as cause:
-            raise FoxLoginError(
-                status=401, code="invalid_token", message=f"Malformed JWKS: {cause}"
-            ) from cause
-        keys: Dict[str, PyJWK] = {}
-        for raw in data.get("keys", []) if isinstance(data, dict) else []:
-            kid = raw.get("kid") if isinstance(raw, dict) else None
-            if not kid:
-                continue
-            try:
-                keys[kid] = PyJWK.from_dict(raw)
-            except Exception:  # noqa: BLE001 - skip keys PyJWT can't parse
-                continue
-        return keys
+            raise _invalid(f"Malformed JWKS: {cause}") from cause
+        return _keys_by_kid(data)
 
 
 _default_cache = _JWKSCache()
 _default_http_client = httpx.Client()
 
 
-def _normalize_keys(keys: Any) -> Dict[str, PyJWK]:
-    """Accepts a JWKS document (``{"keys": [...]}) or a mapping of kid to a
+def _normalize_keys(keys: Any) -> Dict[str, _Key]:
+    """Accepts a JWKS document (``{"keys": [...]}``) or a mapping of kid to a
     JWK dict / :class:`jwt.PyJWK`, for injecting test keys."""
     if isinstance(keys, dict) and isinstance(keys.get("keys"), list):
-        out: Dict[str, PyJWK] = {}
-        for raw in keys["keys"]:
-            jwk = raw if isinstance(raw, PyJWK) else PyJWK.from_dict(raw)
-            kid = raw.get("kid") if isinstance(raw, dict) else getattr(jwk, "key_id", None)
-            if kid:
-                out[kid] = jwk
-        return out
+        return _keys_by_kid(keys)
     if isinstance(keys, dict):
-        out = {}
-        for kid, value in keys.items():
-            out[kid] = value if isinstance(value, PyJWK) else PyJWK.from_dict(value)
-        return out
+        return {str(kid): value for kid, value in keys.items() if isinstance(value, (dict, PyJWK))}
     raise TypeError("keys must be a JWKS document ({'keys': [...]}) or a mapping of kid to key")
+
+
+def _alg_of_key(key: _Key) -> str:
+    """The one algorithm a published key verifies. A token never chooses it."""
+    if isinstance(key, PyJWK):
+        if isinstance(key.key, Ed25519PublicKey):
+            return "EdDSA"
+        raise _invalid("The key's type and algorithm are not supported.")
+    if key.get("use") not in (None, "sig"):
+        raise _invalid("The key is not a signing key.")
+    if (
+        key.get("kty") == "OKP"
+        and key.get("crv") == "Ed25519"
+        and isinstance(key.get("x"), str)
+        and key.get("alg") in (None, "EdDSA", "Ed25519")
+    ):
+        return "EdDSA"
+    if key.get("kty") == "AKP" and key.get("alg") == "ML-DSA-44" and isinstance(key.get("pub"), str):
+        return "ML-DSA-44"
+    raise _invalid("The key's type and algorithm are not supported.")
+
+
+def _verify_ed25519(key: _Key, signature: bytes, signing_input: bytes) -> None:
+    if isinstance(key, PyJWK):
+        public_key = key.key
+    else:
+        raw = _b64url_decode(key["x"], "key")
+        if len(raw) != 32:
+            raise _invalid("The Ed25519 key has the wrong length.")
+        public_key = Ed25519PublicKey.from_public_bytes(raw)
+    if len(signature) != 64:
+        raise _invalid("The signature has the wrong length.")
+    try:
+        public_key.verify(signature, signing_input)
+    except InvalidSignature as cause:
+        raise _invalid("The signature does not verify.") from cause
+
+
+def _verify_ml_dsa_44(key: Mapping[str, Any], signature: bytes, signing_input: bytes) -> None:
+    """RFC 9964: pure ML-DSA-44 (FIPS 204), empty context, over
+    ``base64url(header).base64url(payload)``. Done by ``cryptography``; when
+    the installed ``cryptography`` (or its OpenSSL) has no ML-DSA the token is
+    refused. The signature check is never skipped."""
+    public = _b64url_decode(key["pub"], "key")
+    if len(public) != _ML_DSA_44_PUBLIC_KEY_BYTES:
+        raise _invalid("The ML-DSA-44 key has the wrong length.")
+    if len(signature) != _ML_DSA_44_SIGNATURE_BYTES:
+        raise _invalid("The signature has the wrong length.")
+    unavailable = (
+        "This token is signed with ML-DSA-44, which the installed `cryptography` package does not "
+        "provide. Upgrade `cryptography` to a release with "
+        "cryptography.hazmat.primitives.asymmetric.mldsa to verify it."
+    )
+    try:
+        from cryptography.exceptions import UnsupportedAlgorithm
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+    except ImportError as cause:
+        raise _invalid(unavailable) from cause
+    try:
+        public_key = mldsa.MLDSA44PublicKey.from_public_bytes(public)
+    except UnsupportedAlgorithm as cause:
+        raise _invalid(unavailable) from cause
+    except ValueError as cause:
+        raise _invalid("The ML-DSA-44 key is not valid.") from cause
+    try:
+        public_key.verify(signature, signing_input)
+    except InvalidSignature as cause:
+        raise _invalid("The signature does not verify.") from cause
+
+
+def ml_dsa_44_available() -> bool:
+    """Whether this Python environment can verify ML-DSA-44 tokens (the
+    installed ``cryptography`` and its OpenSSL provide ML-DSA). When ``False``,
+    :func:`verify_token` refuses ML-DSA-44 tokens; EdDSA tokens are not affected."""
+    try:
+        from cryptography.exceptions import UnsupportedAlgorithm
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+    except ImportError:
+        return False
+    try:
+        mldsa.MLDSA44PublicKey.from_public_bytes(bytes(_ML_DSA_44_PUBLIC_KEY_BYTES))
+    except UnsupportedAlgorithm:
+        return False
+    except Exception:  # noqa: BLE001 - an all-zero key may be refused; the algorithm is there
+        return True
+    return True
+
+
+def _check_claims(payload: Mapping[str, Any]) -> None:
+    """exp (60 s leeway), nbf, iss and sub: the same for both algorithms."""
+    now = int(time.time())
+    if payload.get("iss") != ISSUER:
+        raise _invalid("The token was not issued by Fox Login.")
+    exp = payload.get("exp")
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)) or exp + _LEEWAY_SECONDS < now:
+        raise _invalid("The token has expired.")
+    nbf = payload.get("nbf")
+    if nbf is not None and (
+        isinstance(nbf, bool) or not isinstance(nbf, (int, float)) or nbf - _LEEWAY_SECONDS > now
+    ):
+        raise _invalid("The token is not valid yet.")
+    if not isinstance(payload.get("sub"), str) or not payload["sub"]:
+        raise _invalid("The token has no subject.")
 
 
 def verify_token(
@@ -123,52 +247,60 @@ def verify_token(
     """Verifies a session token on your backend without calling Fox Login
     for every request.
 
-    EdDSA (Ed25519) only; rejects ``alg: none``, ``HS256``, ``RS256`` and
-    anything else. Checks issuer and expiry (60 second leeway) and,
-    optionally, that the token belongs to ``application_id``.
+    The key is chosen by the token's ``kid`` from the Fox Login key set
+    (cached for an hour, fetched again once for an unknown ``kid``), and the
+    token is refused unless its ``alg`` is the algorithm that key was
+    published with: EdDSA (Ed25519), or ML-DSA-44 (FIPS 204, RFC 9964) for
+    applications whose ``token_alg`` says so. A token cannot choose its own
+    algorithm; ``none``, ``HS256``, ``RS256`` and everything else is refused.
+    Then issuer, expiry (60 second leeway) and, optionally, the application
+    (``application_id``) are checked.
+
+    ML-DSA-44 needs a ``cryptography`` release with ML-DSA (see
+    :func:`ml_dsa_44_available`); without it such a token is refused with
+    ``invalid_token``, never accepted unchecked.
 
     Pass ``keys`` (a JWKS document or a mapping of kid to key) to verify
     offline in tests instead of fetching ``jwks_url``.
     """
     try:
-        header = jwt.get_unverified_header(token)
-    except Exception as cause:  # noqa: BLE001
-        raise FoxLoginError(status=401, code="invalid_token", message=str(cause)) from cause
+        if not isinstance(token, str):
+            raise _invalid("The token is not a string.")
+        parts = token.split(".")
+        if len(parts) != 3:
+            raise _invalid("The token is not a signed JWT.")
+        header_part, payload_part, signature_part = parts
+        header = _json_part(header_part, "header")
+        alg = header.get("alg")
+        if alg not in _ALGORITHMS:
+            raise _invalid(f"Unsupported algorithm: {alg!r} (EdDSA or ML-DSA-44 only).")
+        if "crit" in header or "b64" in header:
+            raise _invalid("The token uses an extension that is not supported.")
+        kid = header.get("kid")
+        if not isinstance(kid, str) or not kid:
+            raise _invalid("The token names no key (kid).")
 
-    alg = header.get("alg")
-    if alg not in _ALGORITHMS:
-        raise FoxLoginError(
-            status=401, code="invalid_token", message=f"Unsupported algorithm: {alg!r}"
-        )
-
-    try:
         if keys is not None:
-            key_map = _normalize_keys(keys)
-            kid = header.get("kid")
-            jwk = key_map.get(kid) if kid else None
-            if jwk is None and len(key_map) == 1:
-                jwk = next(iter(key_map.values()))
-            if jwk is None:
-                raise FoxLoginError(
-                    status=401, code="invalid_token", message="No signing key for this token."
-                )
+            key = _normalize_keys(keys).get(kid)
+            if key is None:
+                raise _invalid("No signing key for this token.")
         else:
-            url = jwks_url or DEFAULT_JWKS_URL
-            client = http_client or _default_http_client
-            jwk = _default_cache.get_key(url, header.get("kid"), client)
+            key = _default_cache.get_key(jwks_url or DEFAULT_JWKS_URL, kid, http_client or _default_http_client)
 
-        claims: Dict[str, Any] = jwt.decode(
-            token,
-            key=jwk.key,
-            algorithms=_ALGORITHMS,
-            issuer=ISSUER,
-            leeway=60,
-            options={"require": ["exp", "iss"]},
-        )
+        if _alg_of_key(key) != alg:
+            raise _invalid("The token's algorithm is not the algorithm of its key.")
+        signature = _b64url_decode(signature_part, "signature")
+        signing_input = f"{header_part}.{payload_part}".encode("ascii")
+        if alg == "EdDSA":
+            _verify_ed25519(key, signature, signing_input)
+        else:
+            _verify_ml_dsa_44(key, signature, signing_input)
+        claims = _json_part(payload_part, "payload")
+        _check_claims(claims)
     except FoxLoginError:
         raise
     except Exception as cause:  # noqa: BLE001
-        raise FoxLoginError(status=401, code="invalid_token", message=str(cause)) from cause
+        raise _invalid(str(cause) or "Invalid token.") from cause
 
     if application_id is not None and claims.get("app") != application_id:
         raise FoxLoginError(
@@ -178,6 +310,43 @@ def verify_token(
         )
 
     return claims  # type: ignore[return-value]
+
+
+def require_fresh_auth(
+    claims: Mapping[str, Any],
+    *,
+    max_age: Optional[float] = None,
+    mfa: bool = False,
+    mfa_max_age: Optional[float] = None,
+) -> None:
+    """Checks, before a sensitive action, how recently and how strongly the
+    user authenticated, from the claims :func:`verify_token` returned.
+
+    ``max_age``: the user must have authenticated (sign-in or ``step_up``)
+    within this many seconds. ``mfa``: a second factor must have been passed
+    in this session; ``mfa_max_age``: within this many seconds. Raises
+    :class:`FoxLoginError` ``step_up_required`` (status 403) with
+    ``details["factor"]`` ``"password"`` or ``"mfa"``; have the client call
+    ``step_up`` and send the request again with the new token."""
+    now = int(time.time())
+
+    def need(factor: str, message: str) -> FoxLoginError:
+        return FoxLoginError(status=403, code="step_up_required", message=message, details={"factor": factor})
+
+    def recent(value: Any, limit: float) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and now - value <= limit
+
+    if max_age is not None and not recent(claims.get("auth_time"), max_age):
+        raise need("password", "Confirm it is you to continue.")
+    if mfa or mfa_max_age is not None:
+        if claims.get("mfa") is not True:
+            raise need("mfa", "This action needs two-factor authentication.")
+        if mfa_max_age is not None and not recent(claims.get("mfa_time"), mfa_max_age):
+            raise need("mfa", "Confirm your two-factor code to continue.")
+
+
+def _app(app_id: str) -> str:
+    return f"/applications/{quote(app_id, safe='')}"
 
 
 class _Applications:
@@ -239,6 +408,140 @@ class _Users:
             "GET", f"/applications/{quote(app_id, safe='')}/users/{quote(user_id, safe='')}"
         )
 
+    def batch(self, app_id: str, ids: List[str]) -> UserBatch:
+        """Up to 100 users by id in one call, across regions. Returns
+        ``{"data", "not_found", "regions_unavailable", "partial"}``;
+        ``partial`` is ``True`` when a region could not be asked."""
+        return self._admin._call("POST", f"{_app(app_id)}/users/batch", {"ids": list(ids)})
+
+    def list_passkeys(self, app_id: str, user_id: str) -> Dict[str, List[Passkey]]:
+        return self._admin._call("GET", f"{_app(app_id)}/users/{quote(user_id, safe='')}/passkeys")
+
+    def delete_passkey(self, app_id: str, user_id: str, passkey_id: str) -> None:
+        self._admin._call(
+            "DELETE", f"{_app(app_id)}/users/{quote(user_id, safe='')}/passkeys/{quote(passkey_id, safe='')}"
+        )
+
+
+class _Invitations:
+    """Invitations for people to become users of an application."""
+
+    def __init__(self, admin: "FoxLoginAdmin") -> None:
+        self._admin = admin
+
+    def create(
+        self,
+        app_id: str,
+        *,
+        email: str,
+        country: str,
+        name: Optional[str] = None,
+        profile: Optional[Dict[str, Any]] = None,
+        labels: Optional[Dict[str, str]] = None,
+        redirect_url: Optional[str] = None,
+        expires_in_days: Optional[int] = None,
+        inviter_name: Optional[str] = None,
+    ) -> UserInvitation:
+        """Invites one person; Fox Login emails the link. ``redirect_url`` is
+        the page of yours the link opens (it gets the ``fit_…`` token)."""
+        body = without_none(
+            {
+                "email": email,
+                "country": country,
+                "name": name,
+                "profile": profile,
+                "labels": labels,
+                "redirect_url": redirect_url,
+                "expires_in_days": expires_in_days,
+                "inviter_name": inviter_name,
+            }
+        )
+        return self._admin._call("POST", f"{_app(app_id)}/invitations", body)
+
+    def bulk(
+        self,
+        app_id: str,
+        *,
+        emails: List[str],
+        country: str,
+        labels: Optional[Dict[str, str]] = None,
+        redirect_url: Optional[str] = None,
+        expires_in_days: Optional[int] = None,
+        inviter_name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Invites many addresses with the same settings. Returns ``{"data":
+        [{"email", "status": "created" | "failed", "invitation"?, "error"?}],
+        "created", "failed"}``."""
+        body = without_none(
+            {
+                "emails": list(emails),
+                "country": country,
+                "labels": labels,
+                "redirect_url": redirect_url,
+                "expires_in_days": expires_in_days,
+                "inviter_name": inviter_name,
+            }
+        )
+        return self._admin._call("POST", f"{_app(app_id)}/invitations/bulk", body)
+
+    def list(
+        self,
+        app_id: str,
+        *,
+        status: Optional[str] = None,
+        email: Optional[str] = None,
+        limit: Optional[int] = None,
+        cursor: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """``{"data", "next_cursor", "partial", "regions_unavailable", "counts"}``."""
+        query = urlencode(without_none({"status": status, "email": email, "limit": limit, "cursor": cursor}))
+        return self._admin._call("GET", f"{_app(app_id)}/invitations{'?' + query if query else ''}")
+
+    def get(self, app_id: str, invitation_id: str) -> UserInvitation:
+        return self._admin._call("GET", f"{_app(app_id)}/invitations/{quote(invitation_id, safe='')}")
+
+    def revoke(self, app_id: str, invitation_id: str) -> UserInvitation:
+        return self._admin._call("POST", f"{_app(app_id)}/invitations/{quote(invitation_id, safe='')}/revoke")
+
+    def resend(self, app_id: str, invitation_id: str) -> UserInvitation:
+        return self._admin._call("POST", f"{_app(app_id)}/invitations/{quote(invitation_id, safe='')}/resend")
+
+
+class _Providers:
+    """Social login providers of an application (Google, Microsoft, GitHub, Apple)."""
+
+    def __init__(self, admin: "FoxLoginAdmin") -> None:
+        self._admin = admin
+
+    def list(self, app_id: str) -> Dict[str, List[Provider]]:
+        return self._admin._call("GET", f"{_app(app_id)}/providers")
+
+    def get(self, app_id: str, provider: str) -> Provider:
+        return self._admin._call("GET", f"{_app(app_id)}/providers/{quote(provider, safe='')}")
+
+    def update(
+        self,
+        app_id: str,
+        provider: str,
+        *,
+        enabled: Optional[bool] = None,
+        mode: Optional[str] = None,
+        credentials: Optional[Dict[str, str]] = None,
+    ) -> Provider:
+        """Turns a provider on or off and sets its ``mode`` (``"platform"``:
+        Fox Login's own app, ``"custom"``: yours, with ``credentials``).
+        ``credentials`` keys: ``client_id``, ``client_secret`` and, for Apple,
+        ``services_id``, ``team_id``, ``key_id``, ``private_key``. Secrets are
+        write-only: they are never returned."""
+        body = without_none(
+            {
+                "enabled": enabled,
+                "mode": mode,
+                "credentials": without_none(credentials) if credentials is not None else None,
+            }
+        )
+        return self._admin._call("PUT", f"{_app(app_id)}/providers/{quote(provider, safe='')}", body)
+
 
 class FoxLoginAdmin:
     """Management API client for your backend.
@@ -276,6 +579,8 @@ class FoxLoginAdmin:
         self._http = http_client or httpx.Client()
         self.applications = _Applications(self)
         self.users = _Users(self)
+        self.invitations = _Invitations(self)
+        self.providers = _Providers(self)
 
     def close(self) -> None:
         self._http.close()

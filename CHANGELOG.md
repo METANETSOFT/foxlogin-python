@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.10.0b1 — 2026-12-10
+
+Pre-release: it follows server features that are not on the production service yet. Brings the
+Python SDK up to the JavaScript SDK 0.10.0-beta.1 (sync and async clients).
+
+- **Token verification.** `verify_token` picks the key by the token's `kid` and accepts
+  ML-DSA-44 tokens (FIPS 204, RFC 9964, JWK type `AKP`) next to EdDSA, for applications that
+  set `token_alg`. A token whose `alg` is not the algorithm of its key is refused. ML-DSA is
+  verified by `cryptography`; where the installed release has no ML-DSA such a token is refused
+  (`invalid_token`), never accepted unchecked. New `ml_dsa_44_available()`.
+- **Token claims.** `SessionClaims` has the optional `amr`, `auth_time`, `mfa`, `mfa_time`,
+  `email` and `email_verified`. `require_fresh_auth(claims, max_age=, mfa=, mfa_max_age=)`
+  checks them before a sensitive action; `step_up(password=)` / `step_up(code=)` gets the
+  fresh token.
+- **Sign-up in steps:** `start_sign_up`, `check_sign_up_code`, `complete_sign_up`.
+- **Password reset by link:** `start_password_reset(email=, redirect_url=)` can resolve to
+  `link_sent`; `check_password_reset_link`, `confirm_password_reset_link`.
+- **Passkeys:** `start_passkey_registration` / `finish_passkey_registration`, `list_passkeys`,
+  `rename_passkey`, `delete_passkey`, `start_passkey_sign_in` / `finish_passkey_sign_in`,
+  `start_passkey_mfa` / `finish_passkey_mfa`. The browser runs the prompt; the SDK carries the
+  JSON. Sign-in results carry `factors` when the server sends them.
+- **Invitations:** `lookup_invitation`, `accept_invitation`; `FoxLoginAdmin.invitations`
+  (`create`, `bulk`, `list`, `get`, `revoke`, `resend`).
+- **More providers:** `oauth_sign_in_url(provider=...)` for Microsoft, GitHub and Apple (and
+  Google); `handle_redirect` handles all of them and magic links (`send_magic_link`,
+  `sign_in_with_magic_link`). `FoxLoginAdmin.providers` (`list`, `get`, `update`).
+- **SMS as a second factor:** `send_mfa_sms_code`, `verify_mfa(..., factor="sms")`,
+  `setup_sms_mfa`, `enable_sms_mfa`, `send_sms_mfa_code`, `remove_sms_mfa`.
+- **Hosted sign-in pages:** `create_pkce`, `hosted_sign_in_url`, `handle_hosted_redirect`
+  (S256 PKCE and a state check), `exchange_hosted_code`, `hosted_sign_out_url`.
+- `FoxLoginAdmin.users`: `batch`, `list_passkeys`, `delete_passkey`.
+
+Not changed: every existing call and result. `verify_token` now also refuses a token without a
+`kid` or without `sub` (Fox Login never issued such tokens); with `keys=` a set with a single
+key is no longer used for a token that names no key. The text of the error for a provider
+sign-in that did not finish no longer says "Google".
+
 ## 0.9.0 — 2026-12-04
 
 Brings the Python SDK up to the JavaScript SDK 0.7.0-0.9.0 (sync and async clients).

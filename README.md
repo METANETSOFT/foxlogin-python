@@ -170,6 +170,83 @@ if result["status"] == "mfa_setup_required":
 `recovery_codes` is empty when the application turned recovery codes off. `AsyncFoxLogin` has
 the same methods (`await fox.setup_totp()` ...).
 
+### Sign-up in steps, reset links, magic links, more providers
+
+```python
+# Sign-up in three steps (email, code, then password and profile):
+fox.start_sign_up(email=email, country="TR")
+fox.check_sign_up_code(email=email, code=code)            # {"status": "code_valid"}
+fox.complete_sign_up(email=email, code=code, password=password, profile={"username": "ayse"})
+
+# Password reset: a code, or a link when the application uses reset links.
+fox.start_password_reset(email=email, redirect_url="https://your.app/reset")  # "code_sent" or "link_sent"
+fox.check_password_reset_link(token=token)                # token: the link's query parameter (prt_...)
+fox.confirm_password_reset_link(token=token, password=new_password)
+
+# Microsoft, GitHub and Apple work like Google; handle_redirect() handles every return.
+url = fox.oauth_sign_in_url(provider="github", redirect_uri="https://your.app/auth/callback", state=state)
+
+# Magic link: the email's link returns to redirect_uri; handle_redirect() signs in.
+fox.send_magic_link(email=email, redirect_uri="https://your.app/auth/callback")
+```
+
+### Passkeys
+
+Python has no passkey prompt, so the SDK gives you the two halves and your page runs the
+browser part (`navigator.credentials.create` / `.get` with `options["publicKey"]`, then
+`credential.toJSON()`).
+
+```python
+challenge = fox.start_passkey_registration()              # the signed-in user adds a passkey
+fox.finish_passkey_registration(passkey_token=challenge["passkey_token"], credential=credential_json, name="MacBook")
+fox.list_passkeys(); fox.rename_passkey(id=pid, name="Work laptop"); fox.delete_passkey(id=pid)
+
+challenge = fox.start_passkey_sign_in()                   # sign-in with no email typed
+fox.finish_passkey_sign_in(passkey_token=challenge["passkey_token"], credential=credential_json)
+```
+
+A sign-in that needs a second factor returns `factors` (`"totp"`, `"sms"`, `"passkey"`) when
+the server sends them: `start_passkey_mfa` / `finish_passkey_mfa` for a passkey,
+`send_mfa_sms_code(mfa_token=...)` then `verify_mfa(mfa_token=..., code=..., factor="sms")`
+for SMS. The signed-in user manages SMS two-factor with `setup_sms_mfa(phone=...)`,
+`enable_sms_mfa(code=...)`, `send_sms_mfa_code()` and `remove_sms_mfa(code=...)`.
+
+### Invitations
+
+```python
+info = fox.lookup_invitation(token=token)                 # token from the invitation link (fit_...)
+fox.accept_invitation(token=token, password=password, name="Ada")   # creates the account, signs in
+```
+
+### Hosted sign-in pages
+
+Fox Login can serve the sign-in, sign-up and reset pages. Send the browser there and take the
+user back with a code (PKCE S256 and a state you compare):
+
+```python
+from foxlogin import create_pkce
+import secrets
+
+pkce, state = create_pkce(), secrets.token_urlsafe(16)
+# Keep pkce["code_verifier"] and state in the visitor's server-side session, then redirect to:
+url = fox.hosted_sign_in_url(redirect_uri="https://your.app/auth/callback", state=state,
+                             code_challenge=pkce["code_challenge"], locale="tr")
+
+# https://your.app/auth/callback?code=...&state=...&fox_region=tr
+result = fox.handle_hosted_redirect(request_url, state=state, code_verifier=pkce["code_verifier"],
+                                    redirect_uri="https://your.app/auth/callback")
+# None when the URL carries no code; "invalid_state" when the state differs; a refused code is
+# "invalid_grant" with err.details["reason"]. The code is exchanged at the returned region.
+bye = fox.hosted_sign_out_url(redirect_uri="https://your.app/")   # None when signed out
+```
+
+### Confirm it is you (step-up)
+
+```python
+fox.step_up(password=password)      # or fox.step_up(code=totp_or_sms_code)
+# The stored access token is replaced with one whose auth_time is now; send it again.
+```
+
 ### Sign-up fields
 
 ```python
@@ -207,9 +284,46 @@ app = org.applications.create(name="Anka Market", region="TR")
 
 Keep both keys on your server. Never ship them to a browser or app.
 
-`verify_token` accepts only EdDSA (Ed25519) tokens issued by `https://api.foxlogin.app`, caches
-the public keys for an hour and refetches them once when it sees a new key id. Pass `keys=` to
-verify offline against a fixed JWKS document (useful in tests).
+`verify_token` accepts tokens issued by `https://api.foxlogin.app`, caches the public keys for an
+hour and refetches them once when it sees a new key id. It picks the key by the token's `kid`
+and refuses the token unless its `alg` is the algorithm of that key: EdDSA (Ed25519), or
+ML-DSA-44 (FIPS 204, RFC 9964, JWK type `AKP`) for applications that chose it as `token_alg`.
+`none`, HS256, RS256 and everything else is refused. Pass `keys=` to verify offline against a
+fixed JWKS document (useful in tests).
+
+ML-DSA-44 is verified by the `cryptography` package and needs a release that has
+`cryptography.hazmat.primitives.asymmetric.mldsa` (`foxlogin.ml_dsa_44_available()` tells you).
+Without it an ML-DSA-44 token is refused with `invalid_token`; it is never accepted unchecked.
+EdDSA tokens are not affected.
+
+The claims also say how the user authenticated: `amr`, `auth_time`, `mfa`, `mfa_time` (and
+`email`, `email_verified` when the application turned email claims on). Before a sensitive
+action:
+
+```python
+from foxlogin import require_fresh_auth
+
+require_fresh_auth(claims, max_age=300, mfa=True)
+# FoxLoginError "step_up_required" (403), details["factor"] "password" or "mfa":
+# the client calls fox.step_up(...) and sends the request again.
+```
+
+More of the Management API:
+
+```python
+admin.users.batch("app_...", ["usr_tr_1", "usr_eu_2"])    # up to 100: data, not_found, partial
+admin.users.list_passkeys("app_...", user_id); admin.users.delete_passkey("app_...", user_id, passkey_id)
+
+inv = admin.invitations.create("app_...", email="new@anka.com.tr", country="TR",
+                               redirect_url="https://your.app/join", inviter_name="Mehmet")
+admin.invitations.bulk("app_...", emails=[...], country="TR")
+admin.invitations.list("app_...", status="pending"); admin.invitations.revoke("app_...", inv["id"])
+admin.invitations.resend("app_...", inv["id"])
+
+admin.providers.list("app_...")
+admin.providers.update("app_...", "github", enabled=True, mode="custom",
+                       credentials={"client_id": "...", "client_secret": os.environ["GITHUB_CLIENT_SECRET"]})
+```
 
 ### FastAPI middleware
 

@@ -6,17 +6,32 @@ import json
 import re
 import threading
 import time
-from typing import Any, Callable, Dict, Mapping, Optional, Set, Union
-from urllib.parse import urlencode
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
+from urllib.parse import quote, urlencode
 
 import httpx
 
-from . import _regions
+from . import _flows, _regions
 from ._http import request_sync
 from ._regions import UNSET, Unset
 from .errors import FoxLoginError
 from .storage import SessionStorage, memory_storage
-from .types import AppConfig, GoogleRedirectResult, IpCheck, MfaRequired, Session, SignInResult, TokenPair, TotpEnabled, TotpSetup, User
+from .types import (
+    AppConfig,
+    GoogleRedirectResult,
+    InvitationInfo,
+    IpCheck,
+    MfaRequired,
+    Passkey,
+    PasskeyChallenge,
+    Session,
+    SignInResult,
+    StepUpResult,
+    TokenPair,
+    TotpEnabled,
+    TotpSetup,
+    User,
+)
 from .validate import normalize_phone
 
 _REGION_RE = re.compile(r"^pk_(?:live|test)_([a-z]{2})_")
@@ -57,19 +72,32 @@ class _Stored:
     """The stored session. ``host`` is the user's region host: refresh,
     sign-out and profile calls go there."""
 
-    __slots__ = ("user", "refresh_token", "access_token", "expires_at", "host")
+    __slots__ = ("user", "refresh_token", "access_token", "expires_at", "host", "session_id")
 
     def __init__(
-        self, user: User, refresh_token: str, access_token: str, expires_at: float, host: Optional[str] = None
+        self,
+        user: User,
+        refresh_token: str,
+        access_token: str,
+        expires_at: float,
+        host: Optional[str] = None,
+        session_id: Optional[str] = None,
     ) -> None:
         self.user = user
         self.refresh_token = refresh_token
         self.access_token = access_token
         self.expires_at = expires_at
         self.host = host
+        self.session_id = session_id
 
     def with_user(self, user: User) -> "_Stored":
-        return _Stored(user, self.refresh_token, self.access_token, self.expires_at, self.host)
+        return _Stored(user, self.refresh_token, self.access_token, self.expires_at, self.host, self.session_id)
+
+    def with_access(self, access_token: str, expires_at: float, session_id: Optional[str]) -> "_Stored":
+        """After ``step_up``: a fresh access token, the same refresh token."""
+        return _Stored(
+            self.user, self.refresh_token, access_token, expires_at, self.host, session_id or self.session_id
+        )
 
     def to_json(self) -> str:
         data: Dict[str, Any] = {
@@ -80,18 +108,22 @@ class _Stored:
         }
         if self.host:
             data["host"] = self.host
+        if self.session_id:
+            data["session_id"] = self.session_id
         return json.dumps(data)
 
     @classmethod
     def from_json(cls, raw: str) -> "_Stored":
         data = json.loads(raw)
         host = data.get("host")
+        sid = data.get("session_id")
         return cls(
             data["user"],
             data["refresh_token"],
             data["access_token"],
             data["expires_at"],
             host if isinstance(host, str) and host else None,
+            sid if isinstance(sid, str) and sid else None,
         )
 
 
@@ -284,9 +316,25 @@ class FoxLogin:
             token_pair["access_token"],
             time.time() + token_pair["expires_in"],
             host or (current.host if current else None),
+            token_pair.get("session_id") or (current.session_id if current else None),
         )
         with self._lock:
             self._session = session
+        self._storage.set(self._storage_key, session.to_json())
+        self._emit()
+
+    def _current(self) -> Optional[_Stored]:
+        with self._lock:
+            return self._session
+
+    def _replace_access(self, answer: Mapping[str, Any]) -> None:
+        """Stores the access token a ``step_up`` returned; the refresh token stays."""
+        with self._lock:
+            if self._session is None:
+                return
+            self._session = session = self._session.with_access(
+                answer["access_token"], time.time() + answer["expires_in"], answer.get("session_id")
+            )
         self._storage.set(self._storage_key, session.to_json())
         self._emit()
 
@@ -341,7 +389,7 @@ class FoxLogin:
         step = _regions.sign_in_step(result)
         if step:
             self._mfa_hosts[result["mfa_token"]] = host
-            return {"status": step, "mfa_token": result["mfa_token"]}
+            return _regions.mfa_step(step, result)
         session: Session = result  # type: ignore[assignment]
         # The session belongs to the user's region (a Google sign-up may be created elsewhere).
         region = session["user"].get("region") if isinstance(session.get("user"), dict) else None
@@ -360,11 +408,15 @@ class FoxLogin:
             "/v1/client/sign_in", {"email": email, "password": password}, self._host_for_email(email)
         )
 
-    def verify_mfa(self, *, mfa_token: str, code: str) -> User:
+    def verify_mfa(self, *, mfa_token: str, code: str, factor: Optional[str] = None) -> User:
         """Second step when a sign-in returned ``mfa_required``: a TOTP or
-        recovery code. Sent to the region that issued ``mfa_token``."""
+        recovery code, or with ``factor="sms"`` the code texted by
+        :meth:`send_mfa_sms_code`. Sent to the region that issued ``mfa_token``."""
         host = self._mfa_hosts.get(mfa_token) or self.base_url
-        session: Session = self._post("/v1/client/sign_in/mfa", {"mfa_token": mfa_token, "code": code}, host)
+        body: Dict[str, Any] = {"mfa_token": mfa_token, "code": code}
+        if factor is not None:
+            body["factor"] = factor
+        session: Session = self._post("/v1/client/sign_in/mfa", body, host)
         self._mfa_hosts.pop(mfa_token, None)
         self._save(session["user"], session, host)
         return session["user"]
@@ -447,9 +499,13 @@ class FoxLogin:
             "/v1/client/sign_in/email_code/verify", {"email": email, "code": code}, self._host_for_email(email)
         )
 
-    def start_password_reset(self, *, email: str) -> Dict[str, str]:
-        """Emails a password reset code. Always resolves to ``{"status": "code_sent"}``."""
-        return self._post("/v1/client/password_reset", {"email": email}, self._host_for_email(email))
+    def start_password_reset(self, *, email: str, redirect_url: Optional[str] = None) -> Dict[str, str]:
+        """Emails a password reset code, or a link when the application uses
+        reset links (``redirect_url``: the page of yours the link opens, one
+        of the application's redirect URLs). Always resolves to
+        ``{"status": "code_sent"}`` or ``{"status": "link_sent"}``."""
+        body = _flows.without_none({"email": email, "redirect_url": redirect_url or None})
+        return self._post("/v1/client/password_reset", body, self._host_for_email(email))
 
     def confirm_password_reset(self, *, email: str, code: str, password: str) -> SignInResult:
         """Sets the new password with the emailed code, ends all other
@@ -511,7 +567,10 @@ class FoxLogin:
         return self._complete_sign_in("/v1/client/oauth/token", {"code": code}, host)
 
     def handle_redirect(self, url: str, *, state: Optional[str] = None) -> Optional[GoogleRedirectResult]:
-        """Call on the page Google sign-in returns to, with its full URL.
+        """Call on the page a provider sign-in (Google, Microsoft, GitHub,
+        Apple) or a magic link returns to, with its full URL. A magic link
+        (``fox_magic``) signs in without a state check: it may be opened in
+        another browser.
         ``None`` when the URL is not a Fox Login return; otherwise signs in
         (``signed_in`` / ``mfa_required`` / ``mfa_setup_required``) or, for a
         new user, asks first: ``country_required`` (``ticket``) or
@@ -521,6 +580,8 @@ class FoxLogin:
         compared (``invalid_state``). Raises :class:`FoxLoginError` with the
         code from ``fox_error`` when the sign-in did not finish."""
         parsed = _regions.parse_google_redirect(url, state)
+        if parsed is not None and parsed["status"] == "magic":
+            return self.sign_in_with_magic_link(token=parsed["token"], region=parsed["region"])
         if parsed is None or parsed["status"] != "code":
             return parsed
         return self.exchange_google_code(code=parsed["code"] or "", region=parsed["region"])
@@ -644,6 +705,319 @@ class FoxLogin:
             self._session = session = self._session.with_user(user)
         self._storage.set(self._storage_key, session.to_json())
         self._emit()
+
+    # -- since 0.10 --------------------------------------------------------
+
+    def _host_of_token(self, token: str, prefix: str) -> str:
+        """Host of the region a token names (``prt_tr_…``), else the entry host."""
+        region = _flows.region_of_token(token, prefix)
+        return self._host_of(region) if region else self.base_url
+
+    def _authed(self, method: str, path: str, body: Any = None) -> Any:
+        """A call for the signed-in user, at their region."""
+        token = self.get_token()
+        if not token:
+            raise FoxLoginError(status=401, code="signed_out", message="Sign in first.")
+        return request_sync(
+            self._http,
+            method,
+            f"{self._session_host(self._current())}{path}",
+            headers={"X-Fox-Publishable-Key": self._key, "Authorization": f"Bearer {token}"},
+            json_body=body,
+        )
+
+    def _post_following_region(self, path: str, body: Any, host: str) -> "tuple[Any, str]":
+        """Posts, following one ``wrong_region`` answer. Returns the result and
+        the host that answered."""
+        try:
+            return self._post(path, body, host), host
+        except FoxLoginError as exc:
+            retry_host = _regions.wrong_region_host(exc, self._host_overrides)
+            if retry_host is None:
+                raise
+            return self._post(path, body, retry_host), retry_host
+
+    def start_sign_up(self, *, email: str, country: str) -> Dict[str, str]:
+        """Sign-up in steps, step 1: emails a code to the address. Always
+        resolves to ``{"status": "verification_sent"}``. Sent to the region of
+        ``country``. A malformed email raises ``invalid_email`` (status ``0``)
+        before anything is sent."""
+        _regions.check_sign_up_input(email, None)
+        first = self._host_of(self.region_for_country(country))
+        _result, host = self._post_following_region(
+            "/v1/client/sign_up/start", {"email": email, "country": country}, first
+        )
+        self._email_hosts[_regions.email_key(email)] = host
+        return {"status": "verification_sent"}
+
+    def check_sign_up_code(self, *, email: str, code: str) -> Dict[str, str]:
+        """Sign-up in steps, step 2: is the emailed code right?
+        ``{"status": "code_valid"}``; the code stays usable for
+        :meth:`complete_sign_up`."""
+        return self._post(
+            "/v1/client/sign_up/code", {"email": email, "code": code}, self._host_for_email(email)
+        )
+
+    def complete_sign_up(
+        self,
+        *,
+        email: str,
+        code: str,
+        password: str,
+        name: Optional[str] = None,
+        profile: Optional[Dict[str, Any]] = None,
+    ) -> SignInResult:
+        """Sign-up in steps, step 3: creates the account with the code, the
+        password and the profile, and signs in."""
+        _regions.check_profile_phone(profile)
+        body = _flows.without_none(
+            {"email": email, "code": code, "password": password, "name": name, "profile": profile}
+        )
+        return self._complete_sign_in("/v1/client/sign_up/complete", body, self._host_for_email(email))
+
+    def check_password_reset_link(self, *, token: str) -> Dict[str, str]:
+        """Is the token of a password reset link still usable?
+        ``{"status": "valid"}``. Sent to the region the token names."""
+        return self._post(
+            "/v1/client/password_reset/link/check", {"token": token}, self._host_of_token(token, "prt")
+        )
+
+    def confirm_password_reset_link(self, *, token: str, password: str) -> SignInResult:
+        """Sets the new password with the token of a reset link, ends all other
+        sessions and signs in."""
+        return self._complete_sign_in(
+            "/v1/client/password_reset/link/confirm",
+            {"token": token, "password": password},
+            self._host_of_token(token, "prt"),
+        )
+
+    def step_up(self, *, password: Optional[str] = None, code: Optional[str] = None) -> StepUpResult:
+        """The signed-in user confirms it is them, with their ``password`` or a
+        second-factor ``code`` (exactly one). The stored access token is
+        replaced with a fresh one whose ``auth_time`` (and ``mfa_time``) is
+        now; the refresh token stays. Returns ``{"auth_time", "amr", "mfa"}``.
+        Your backend checks them with :func:`foxlogin.require_fresh_auth`."""
+        answer = self._authed("POST", "/v1/client/step_up", _flows.step_up_body(password, code))
+        self._replace_access(answer)
+        return _flows.step_up_result(answer)  # type: ignore[return-value]
+
+    # -- invitations ---------------------------------------------------------
+
+    def lookup_invitation(self, *, token: str) -> InvitationInfo:
+        """What an invitation link (``fit_…`` token) invites to: application,
+        email, country, the fields to fill in and whether a password is
+        needed. Errors: ``invitation_not_found`` (404) and the like."""
+        result, _host = self._post_following_region(
+            "/v1/client/invitations/lookup", {"token": token}, self._host_of_token(token, "fit")
+        )
+        return result
+
+    def accept_invitation(
+        self,
+        *,
+        token: str,
+        password: Optional[str] = None,
+        name: Optional[str] = None,
+        profile: Optional[Dict[str, Any]] = None,
+    ) -> SignInResult:
+        """Accepts an invitation: creates the account (email already verified)
+        and signs in."""
+        _regions.check_profile_phone(profile)
+        body = _flows.without_none({"token": token, "password": password, "name": name, "profile": profile})
+        first = self._host_of_token(token, "fit")
+        try:
+            return self._complete_sign_in("/v1/client/invitations/accept", body, first)
+        except FoxLoginError as exc:
+            retry_host = _regions.wrong_region_host(exc, self._host_overrides)
+            if retry_host is None:
+                raise
+            return self._complete_sign_in("/v1/client/invitations/accept", body, retry_host)
+
+    # -- providers and magic links -----------------------------------------
+
+    def oauth_sign_in_url(
+        self, *, provider: str, redirect_uri: str, state: Optional[str] = None, country: Optional[str] = None
+    ) -> str:
+        """The URL that starts sign-in with ``provider`` (``"google"``,
+        ``"microsoft"``, ``"github"`` or ``"apple"``); redirect the browser to
+        it. The return is handled by :meth:`handle_redirect`, as for Google.
+        Keep ``state`` and compare it on return."""
+        return _flows.oauth_sign_in_url(self.base_url, self._key, provider, redirect_uri, state, country)
+
+    def send_magic_link(self, *, email: str, redirect_uri: str) -> Dict[str, str]:
+        """Emails a sign-in link that returns to ``redirect_uri`` (one of the
+        application's redirect URLs) with ``fox_magic``. Always resolves to
+        ``{"status": "link_sent"}``."""
+        return self._post(
+            "/v1/client/sign_in/magic_link",
+            {"email": email, "redirect_uri": redirect_uri},
+            self._host_for_email(email),
+        )
+
+    def sign_in_with_magic_link(self, *, token: str, region: Optional[str] = None) -> SignInResult:
+        """Signs in with the ``fox_magic`` query parameter of a magic link;
+        pass its ``fox_region`` as ``region``. :meth:`handle_redirect` does
+        both for you."""
+        host = self._host_of(region) if region else self.base_url
+        return self._complete_sign_in("/v1/client/sign_in/magic_link/verify", {"token": token}, host)
+
+    # -- SMS as a second factor ----------------------------------------------
+
+    def send_mfa_sms_code(self, *, mfa_token: str) -> Dict[str, str]:
+        """During a sign-in that returned ``mfa_required`` with ``"sms"`` in
+        ``factors``: texts the code. Then
+        ``verify_mfa(mfa_token=..., code=..., factor="sms")``."""
+        host = self._mfa_hosts.get(mfa_token) or self.base_url
+        return self._post("/v1/client/sign_in/mfa/sms", {"mfa_token": mfa_token}, host)
+
+    def setup_sms_mfa(self, *, phone: str, mfa_token: Optional[str] = None) -> Dict[str, str]:
+        """Starts SMS two-factor setup: texts a code to ``phone``. For the
+        signed-in user, or with ``mfa_token`` from ``mfa_setup_required``.
+        A malformed number raises ``invalid_field`` before anything is sent."""
+        normalized = normalize_phone(phone)
+        if normalized is None:
+            raise _regions.invalid_phone()
+        return self._mfa_call("/v1/client/mfa/sms/setup", {"phone": normalized}, mfa_token)
+
+    def enable_sms_mfa(self, *, code: str, mfa_token: Optional[str] = None) -> Dict[str, Any]:
+        """Turns SMS two-factor on with the texted code. Returns
+        ``{"factor": "sms", "phone", "user"}``; with ``mfa_token`` the waiting
+        sign-in is finished and ``user`` is the signed-in user (else ``None``)."""
+        answer = self._mfa_call("/v1/client/mfa/sms/enable", {"code": code}, mfa_token) or {}
+        user: Optional[User] = None
+        if mfa_token and answer.get("user") and answer.get("access_token"):
+            host = self._mfa_hosts.pop(mfa_token, None) or self.base_url
+            self._save(answer["user"], answer, host)
+            user = answer["user"]
+        return {"factor": "sms", "phone": answer.get("phone"), "user": user}
+
+    def send_sms_mfa_code(self) -> Dict[str, str]:
+        """Texts a code to the signed-in user's two-factor phone (to remove
+        the factor, or for :meth:`step_up`)."""
+        return self._mfa_call("/v1/client/mfa/sms/send", {})
+
+    def remove_sms_mfa(self, *, code: str) -> None:
+        """Turns SMS two-factor off for the signed-in user; needs a current code."""
+        self._mfa_call("/v1/client/mfa/sms/remove", {"code": code})
+
+    # -- passkeys ------------------------------------------------------------
+    # Python has no WebAuthn prompt: pass ``options["publicKey"]`` to the
+    # browser (``navigator.credentials.create`` / ``.get``) and send the
+    # credential's ``toJSON()`` back as ``credential``.
+
+    def start_passkey_registration(self) -> PasskeyChallenge:
+        """The signed-in user adds a passkey, step 1: the creation options."""
+        return _flows.challenge(self._authed("POST", "/v1/client/passkeys/register/start"))  # type: ignore[return-value]
+
+    def finish_passkey_registration(
+        self, *, passkey_token: str, credential: Dict[str, Any], name: Optional[str] = None
+    ) -> Passkey:
+        """Step 2: the browser's answer. Returns the new passkey."""
+        body: Dict[str, Any] = {"passkey_token": passkey_token, "credential": credential}
+        if name:
+            body["name"] = name
+        return self._authed("POST", "/v1/client/passkeys/register/finish", body)
+
+    def list_passkeys(self) -> List[Passkey]:
+        """The signed-in user's passkeys."""
+        return list((self._authed("GET", "/v1/client/passkeys") or {}).get("data") or [])
+
+    def rename_passkey(self, *, id: str, name: str) -> Passkey:  # noqa: A002 - the API's name
+        return self._authed("PATCH", f"/v1/client/passkeys/{quote(id, safe='')}", {"name": name})
+
+    def delete_passkey(self, *, id: str) -> None:  # noqa: A002 - the API's name
+        self._authed("DELETE", f"/v1/client/passkeys/{quote(id, safe='')}")
+
+    def start_passkey_sign_in(self) -> PasskeyChallenge:
+        """Sign-in with a passkey, no email typed: the request options."""
+        return _flows.challenge(self._post("/v1/client/sign_in/passkey", None))  # type: ignore[return-value]
+
+    def finish_passkey_sign_in(self, *, passkey_token: str, credential: Dict[str, Any]) -> SignInResult:
+        """The browser's answer signs the user in."""
+        return self._complete_sign_in(
+            "/v1/client/sign_in/passkey/verify", {"passkey_token": passkey_token, "credential": credential}
+        )
+
+    def start_passkey_mfa(self, *, mfa_token: str) -> PasskeyChallenge:
+        """During a sign-in that returned ``mfa_required`` with ``"passkey"``
+        in ``factors``: the request options for the user's passkey."""
+        host = self._mfa_hosts.get(mfa_token) or self.base_url
+        return _flows.challenge(  # type: ignore[return-value]
+            self._post("/v1/client/sign_in/mfa/passkey", {"mfa_token": mfa_token}, host)
+        )
+
+    def finish_passkey_mfa(self, *, mfa_token: str, passkey_token: str, credential: Dict[str, Any]) -> User:
+        """The passkey as the second factor: finishes the sign-in."""
+        host = self._mfa_hosts.get(mfa_token) or self.base_url
+        session: Session = self._post(
+            "/v1/client/sign_in/mfa/passkey/verify",
+            {"mfa_token": mfa_token, "passkey_token": passkey_token, "credential": credential},
+            host,
+        )
+        self._mfa_hosts.pop(mfa_token, None)
+        self._save(session["user"], session, host)
+        return session["user"]
+
+    # -- hosted pages --------------------------------------------------------
+
+    def hosted_sign_in_url(
+        self,
+        *,
+        redirect_uri: str,
+        state: str,
+        code_challenge: str,
+        locale: Optional[str] = None,
+        page: str = "sign-in",
+    ) -> str:
+        """The URL of a page Fox Login hosts for the application (``page``:
+        ``"sign-in"``, ``"sign-up"`` or ``"reset-password"``); redirect the
+        browser to it. ``code_challenge`` comes from
+        :func:`foxlogin.create_pkce`; keep its ``code_verifier`` and ``state``
+        (e.g. in the visitor's server-side session) for the return."""
+        return _flows.hosted_sign_in_url(
+            self.base_url, self._key, redirect_uri, state, code_challenge, locale, page
+        )
+
+    def exchange_hosted_code(
+        self, *, code: str, code_verifier: str, redirect_uri: str, region: Optional[str] = None
+    ) -> SignInResult:
+        """Exchanges the ``code`` a hosted page returned for a session, at the
+        region in ``fox_region`` (pass it as ``region``). A refusal is
+        ``invalid_grant`` (400) with ``details["reason"]``."""
+        host = self._host_of(region) if region else self.base_url
+        return self._complete_sign_in(
+            "/v1/client/hosted/token",
+            {"code": code, "code_verifier": code_verifier, "redirect_uri": redirect_uri},
+            host,
+        )
+
+    def handle_hosted_redirect(
+        self, url: str, *, state: str, code_verifier: str, redirect_uri: str
+    ) -> Optional[SignInResult]:
+        """Call on the page a hosted page returns to, with its full URL and
+        the ``state`` and ``code_verifier`` you kept. ``None`` when the URL
+        carries no ``code``; ``invalid_state`` (400) when the state differs;
+        otherwise the code is exchanged at ``fox_region`` and the user is
+        signed in."""
+        parsed = _flows.parse_hosted_redirect(url, state)
+        if parsed is None:
+            return None
+        return self.exchange_hosted_code(
+            code=parsed["code"] or "", code_verifier=code_verifier, redirect_uri=redirect_uri, region=parsed["region"]
+        )
+
+    def hosted_sign_out_url(
+        self, *, redirect_uri: str, state: Optional[str] = None, locale: Optional[str] = None
+    ) -> Optional[str]:
+        """The URL of the hosted sign-out page for the current session (at the
+        user's region), or ``None`` when nobody is signed in or the stored
+        session has no id (sessions stored by an SDK older than 0.10)."""
+        session = self._current()
+        if session is None or not session.session_id:
+            return None
+        return _flows.hosted_sign_out_url(
+            self._session_host(session), self._key, redirect_uri, session.session_id, state, locale
+        )
 
     def sign_out(self) -> None:
         """Ends the session on the server (at the user's region) and locally."""

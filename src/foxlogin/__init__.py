@@ -13,7 +13,8 @@ package since this SDK targets a server-capable language.
 from .async_client import AsyncFoxLogin
 from .client import AuthState, FoxLogin, region_from_publishable_key
 from .errors import FoxLoginError
-from .server import ISSUER, FoxLoginAdmin, verify_token
+from ._flows import create_pkce
+from .server import ISSUER, FoxLoginAdmin, ml_dsa_44_available, require_fresh_auth, verify_token
 from .storage import (
     AsyncMemoryStorage,
     AsyncSessionStorage,
@@ -31,18 +32,26 @@ from .types import (
     GoogleCountryRequired,
     GoogleProfileRequired,
     GoogleRedirectResult,
+    InvitationInfo,
     IpCheck,
     MfaRequired,
+    Passkey,
+    PasskeyChallenge,
+    Pkce,
+    Provider,
     Session,
     SessionClaims,
     SignInResult,
+    StepUpResult,
     TokenPair,
     TotpEnabled,
     TotpSetup,
     User,
+    UserBatch,
+    UserInvitation,
 )
 
-__version__ = "0.9.0"
+__version__ = "0.10.0b1"
 
 __all__ = [
     "__version__",
@@ -52,6 +61,9 @@ __all__ = [
     "region_from_publishable_key",
     "FoxLoginError",
     "verify_token",
+    "require_fresh_auth",
+    "ml_dsa_44_available",
+    "create_pkce",
     "FoxLoginAdmin",
     "ISSUER",
     "SessionStorage",
@@ -76,6 +88,14 @@ __all__ = [
     "IpCheck",
     "TotpSetup",
     "TotpEnabled",
+    "Passkey",
+    "PasskeyChallenge",
+    "Pkce",
+    "StepUpResult",
+    "InvitationInfo",
+    "UserInvitation",
+    "Provider",
+    "UserBatch",
     "is_valid_email",
     "is_valid_phone",
     "is_valid_username",

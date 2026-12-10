@@ -51,10 +51,13 @@ class MfaRequired(TypedDict):
 
     status: Literal["mfa_required", "mfa_setup_required"]
     mfa_token: str
+    factors: NotRequired[List[str]]
+    """The second factors the user can use (``totp``, ``sms``, ``passkey``),
+    when the server sends them."""
 
 
 SignedInResult = Dict[str, Any]  # {"status": "signed_in", "user": User}
-MfaRequiredResult = Dict[str, Any]  # {"status": "mfa_required" | "mfa_setup_required", "mfa_token": str}
+MfaRequiredResult = Dict[str, Any]  # {"status": "mfa_required" | "mfa_setup_required", "mfa_token": str, "factors"?: [...]}
 SignInResult = Union[SignedInResult, MfaRequiredResult]
 """Result of a sign-in step:
 
@@ -118,6 +121,17 @@ class SessionClaims(TypedDict):
     labels: Dict[str, str]
     iat: int
     exp: int
+    amr: NotRequired[List[str]]
+    """How the user authenticated in this session: ``pwd``, ``otp``, ``sms``,
+    ``google``, ``passkey``, ``totp``, ``recovery``, ``mfa``, ..."""
+    auth_time: NotRequired[int]
+    """When the user last authenticated (sign-in or ``step_up``), Unix seconds."""
+    mfa: NotRequired[bool]
+    """A second factor was passed in this session."""
+    mfa_time: NotRequired[int]
+    email: NotRequired[str]
+    """Only when the application turned email claims on."""
+    email_verified: NotRequired[bool]
 
 
 class CountryRestriction(TypedDict):
@@ -136,6 +150,14 @@ class Application(TypedDict):
     country_restriction: CountryRestriction
     publishable_key: str
     created_at: str
+    token_alg: NotRequired[Literal["EdDSA", "ML-DSA-44"]]
+    """Signature algorithm of the application's session tokens."""
+    token: NotRequired[Dict[str, Any]]
+    password_reset: NotRequired[Dict[str, Any]]
+    sign_up: NotRequired[Dict[str, Any]]
+    passkeys: NotRequired[Dict[str, Any]]
+    hosted: NotRequired[Dict[str, Any]]
+    redirect_urls: NotRequired[List[str]]
 
 
 FieldMode = Literal["off", "optional", "required"]
@@ -183,3 +205,107 @@ class AppConfig(TypedDict):
     providers: Providers
     user_fields: UserFields
     country_restriction: CountryRestriction
+
+
+# -- since 0.10 ---------------------------------------------------------------
+
+MfaFactor = Literal["totp", "sms", "passkey"]
+SocialProvider = Literal["google", "microsoft", "github", "apple"]
+HostedPage = Literal["sign-in", "sign-up", "reset-password"]
+Labels = Dict[str, str]
+
+
+class Passkey(TypedDict):
+    id: str
+    name: str
+    backed_up: bool
+    """``True`` when the passkey's provider syncs it to the user's other devices."""
+    created_at: str
+    last_used_at: Optional[str]
+
+
+class PasskeyChallenge(TypedDict):
+    """The start of a passkey ceremony. Hand ``options["publicKey"]`` to the
+    browser (``navigator.credentials``) and send its answer back with
+    ``passkey_token``."""
+
+    passkey_token: str
+    """Works once, for 5 minutes."""
+    options: Dict[str, Any]
+    expires_in: int
+
+
+class StepUpResult(TypedDict):
+    """The facts the fresh access token carries after ``step_up``."""
+
+    auth_time: int
+    amr: List[str]
+    mfa: bool
+
+
+class Pkce(TypedDict):
+    code_verifier: str
+    code_challenge: str
+
+
+class InvitationInfo(TypedDict):
+    """What an invited person sees before accepting (``lookup_invitation``)."""
+
+    status: Literal["pending"]
+    application: Dict[str, str]
+    email: str
+    country: str
+    name: Optional[str]
+    profile: Dict[str, Any]
+    inviter_name: Optional[str]
+    labels: Labels
+    redirect_url: Optional[str]
+    expires_at: str
+    password: Dict[str, bool]
+    """``allowed``: password sign-in is on. ``required``: the account needs a password."""
+    user_fields: UserFields
+
+
+class UserInvitation(TypedDict):
+    """An invitation for a person to become a user of an application (Management API)."""
+
+    id: str
+    region: Region
+    email: str
+    country: str
+    name: Optional[str]
+    labels: Labels
+    profile: Dict[str, Any]
+    redirect_url: Optional[str]
+    inviter_name: Optional[str]
+    invited_by: Optional[str]
+    status: Literal["pending", "accepted", "revoked", "expired"]
+    created_at: str
+    expires_at: str
+    sent_at: Optional[str]
+    send_count: int
+    accepted_at: Optional[str]
+    revoked_at: Optional[str]
+    user_id: Optional[str]
+
+
+class Provider(TypedDict):
+    """A social login provider of an application (Management API). Secrets are never returned."""
+
+    provider: SocialProvider
+    enabled: bool
+    mode: Literal["platform", "custom"]
+    client_id: Optional[str]
+    secret_set: bool
+    team_id: NotRequired[Optional[str]]
+    key_id: NotRequired[Optional[str]]
+    status: Literal["ready", "not_configured"]
+    redirect_url: Optional[str]
+    shown_name: Optional[str]
+
+
+class UserBatch(TypedDict):
+    data: List[User]
+    not_found: List[str]
+    regions_unavailable: List[str]
+    partial: bool

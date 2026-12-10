@@ -89,20 +89,40 @@ def sign_in_step(result: Any) -> Optional[str]:
     return status if status in ("mfa_required", "mfa_setup_required") else None
 
 
+def mfa_step(step: str, result: Mapping[str, Any]) -> Dict[str, Any]:
+    """The SDK's answer for a second-factor step; ``factors`` only when the
+    server sent a list."""
+    out: Dict[str, Any] = {"status": step, "mfa_token": result["mfa_token"]}
+    if isinstance(result.get("factors"), list):
+        out["factors"] = list(result["factors"])
+    return out
+
+
 def parse_google_redirect(url: str, state: Optional[str]) -> Optional[Dict[str, Any]]:
     """Reads the query of the page Google sign-in returns to.
 
     ``None`` when it is not a Fox Login return; raises for ``fox_error`` or a
-    ``state`` mismatch; otherwise ``country_required``, ``profile_required``
-    or ``{"status": "code", "code", "region"}`` (to be exchanged)."""
+    ``state`` mismatch; otherwise ``country_required``, ``profile_required``,
+    ``{"status": "code", "code", "region"}`` (to be exchanged) or, for a
+    magic link, ``{"status": "magic", "token", "region"}``. The same return
+    shape is used by every provider (Google, Microsoft, GitHub, Apple)."""
     query = parse_qs(urlsplit(url).query, keep_blank_values=True)
 
     def get(name: str) -> Optional[str]:
         values = query.get(name)
         return values[0] if values else None
 
-    if get("fox_code") is None and get("fox_status") is None and get("fox_error") is None:
+    if (
+        get("fox_code") is None
+        and get("fox_status") is None
+        and get("fox_error") is None
+        and get("fox_magic") is None
+    ):
         return None
+    # A magic link may be opened in another browser than the one that asked for it: no state.
+    magic = get("fox_magic")
+    if magic:
+        return {"status": "magic", "token": magic, "region": get("fox_region") or None}
     if state and get("state") != state:
         raise FoxLoginError(
             status=400, code="invalid_state", message="The sign-in did not start in this browser. Start again."
@@ -112,8 +132,8 @@ def parse_google_redirect(url: str, state: Optional[str]) -> Optional[Dict[str, 
         raise FoxLoginError(
             status=400,
             code=err,
-            message=f"Google sign-in did not finish ({err}).",
-            retryable=err != "access_denied",
+            message=f"The sign-in did not finish ({err}).",
+            retryable=err not in ("access_denied", "email_not_verified"),
         )
     status = get("fox_status")
     if status == "country_required":
