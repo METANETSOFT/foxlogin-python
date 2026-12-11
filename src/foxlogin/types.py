@@ -16,6 +16,13 @@ except ImportError:  # pragma: no cover - Python 3.9/3.10
 
 Region = str
 
+LabelValue = Union[str, List[str]]
+"""The value of one label: a string, or a list of strings (a label group with
+``selection: multiple`` holds a list)."""
+
+Labels = Dict[str, LabelValue]
+"""Labels of a user, an invitation or a session token, by label key."""
+
 
 class User(TypedDict):
     id: str
@@ -25,7 +32,8 @@ class User(TypedDict):
     name: Optional[str]
     country: str
     status: Literal["active", "locked"]
-    labels: Dict[str, str]
+    labels: Labels
+    """Each value is a string or a list of strings."""
     created_at: str
     last_sign_in_at: Optional[str]
     profile: NotRequired[Dict[str, Any]]
@@ -118,7 +126,8 @@ class SessionClaims(TypedDict):
     rgn: Region
     app: str
     sid: str
-    labels: Dict[str, str]
+    labels: Labels
+    """Each value is a string or a list of strings."""
     iat: int
     exp: int
     amr: NotRequired[List[str]]
@@ -212,7 +221,6 @@ class AppConfig(TypedDict):
 MfaFactor = Literal["totp", "sms", "passkey"]
 SocialProvider = Literal["google", "microsoft", "github", "apple"]
 HostedPage = Literal["sign-in", "sign-up", "reset-password"]
-Labels = Dict[str, str]
 
 
 class Passkey(TypedDict):

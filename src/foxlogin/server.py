@@ -18,7 +18,7 @@ from jwt import PyJWK
 from ._flows import without_none
 from ._http import request_sync
 from .errors import FoxLoginError
-from .types import Application, Passkey, Provider, SessionClaims, User, UserBatch, UserInvitation
+from .types import Application, Labels, Passkey, Provider, SessionClaims, User, UserBatch, UserInvitation
 
 ISSUER = "https://api.foxlogin.app"
 DEFAULT_JWKS_URL = f"{ISSUER}/.well-known/jwks.json"
@@ -389,7 +389,7 @@ class _Users:
         email: str,
         country: str,
         name: Optional[str] = None,
-        labels: Optional[Dict[str, str]] = None,
+        labels: Optional[Labels] = None,
         password: Optional[str] = None,
         email_verified: bool = False,
     ) -> User:
@@ -437,7 +437,7 @@ class _Invitations:
         country: str,
         name: Optional[str] = None,
         profile: Optional[Dict[str, Any]] = None,
-        labels: Optional[Dict[str, str]] = None,
+        labels: Optional[Labels] = None,
         redirect_url: Optional[str] = None,
         expires_in_days: Optional[int] = None,
         inviter_name: Optional[str] = None,
@@ -464,7 +464,7 @@ class _Invitations:
         *,
         emails: List[str],
         country: str,
-        labels: Optional[Dict[str, str]] = None,
+        labels: Optional[Labels] = None,
         redirect_url: Optional[str] = None,
         expires_in_days: Optional[int] = None,
         inviter_name: Optional[str] = None,

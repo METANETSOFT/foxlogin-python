@@ -36,6 +36,13 @@ Not changed: every existing call and result. `verify_token` now also refuses a t
 `kid` or without `sub` (Fox Login never issued such tokens); with `keys=` a set with a single
 key is no longer used for a token that names no key. The text of the error for a provider
 sign-in that did not finish no longer says "Google".
+- **Labels are a string or a list of strings.** `Labels` is now
+  `Dict[str, Union[str, List[str]]]` (it was `Dict[str, str]`) and is exported together with
+  `LabelValue`. `User["labels"]` and `SessionClaims["labels"]` use it, like invitation labels,
+  and `users.create`, `invitations.create` and `invitations.bulk` accept it. The server sends a
+  list for a label group with `selection: multiple`. Type hints only: values were always
+  passed through as received, so nothing changes at run time. A type checker now asks for an
+  `isinstance(value, str)` check before a label is used as a string.
 
 ## 0.9.0 — 2026-12-04
 
