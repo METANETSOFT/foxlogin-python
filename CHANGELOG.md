@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.11.0b1 — 2026-12-11
+
+SDK contract 0.11: hosts and paths come from the deployment's discovery document.
+
+- **Discovery.** Every call looks its operation up in
+  `GET /.well-known/foxlogin-configuration` (method, path, kind of server) and goes to the host
+  the document names: region hosts, the Management API, the key sets. A region or path added
+  later is used without updating the package. The document is read on first use, kept for its
+  `max-age` (memory, and the session `storage` in the clients) and revalidated with
+  `If-None-Match`. When it cannot be read the last good copy is used, and without one the
+  built-in hosts and paths; a document naming a host outside `foxlogin.app` is ignored.
+- **New options** `discovery_url` and `allowed_hosts` (`FoxLogin`, `AsyncFoxLogin`,
+  `FoxLoginAdmin`, `verify_token`); `base_url` now also reads the document from that host and
+  trusts it. `http` only for localhost.
+- **New methods.** `request(operation, params=, query=, body=, region=)`, `operation_url(...)`
+  and `get_discovery()` on the clients; `request(operation, params=, query=, body=)` and
+  `get_discovery()` on `FoxLoginAdmin`.
+- **verify_token** loads the key set of every region the document lists (`jwks_uris`) and
+  checks `iss` against the document's `issuer`; an unknown `kid` refreshes the document first.
+  New option `issuer`. With `jwks_url` or `keys` no document is read and the issuer is
+  `https://api.foxlogin.app` unless `issuer` says otherwise.
+- The URL builders (`hosted_sign_in_url`, `oauth_sign_in_url`, `google_sign_in_url`) return at
+  once, so they use the document already read (or the built-ins before the first read).
+
 ## 0.10.0b1 — 2026-12-10
 
 Pre-release: it follows server features that are not on the production service yet. Brings the

@@ -53,7 +53,9 @@ from .types import (
     UserInvitation,
 )
 
-__version__ = "0.10.0b1"
+from ._discovery import DiscoveryDocument
+
+__version__ = "0.11.0b1"
 
 __all__ = [
     "__version__",
@@ -68,6 +70,7 @@ __all__ = [
     "create_pkce",
     "FoxLoginAdmin",
     "ISSUER",
+    "DiscoveryDocument",
     "SessionStorage",
     "AsyncSessionStorage",
     "MemoryStorage",

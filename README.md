@@ -344,6 +344,46 @@ async def fox_login_auth(request: Request, call_next):
     return await call_next(request)
 ```
 
+## Hosts and paths: the discovery document
+
+The SDK does not hard-code where Fox Login's servers are. On first use it reads the
+deployment's discovery document, `GET /.well-known/foxlogin-configuration` (which regions
+exist, their hosts, the key sets, and the method, path and kind of server of every
+operation), and sends every call where the document says. A region or path added after this
+package was released is used without updating it.
+
+- **Cache.** The document is kept in memory (and, in `FoxLogin` / `AsyncFoxLogin`, in the
+  session `storage`) for its `max-age` (5 minutes); after that calls use the copy while it is
+  revalidated in the background with `If-None-Match` (a `304` keeps the copy).
+- **Fallback.** When Fox Login cannot be reached, or answers something that is not a usable
+  document, calls go on with the last good copy, and without one with the built-in hosts and
+  paths (today's). Discovery never fails a sign-in by itself.
+- **Host check.** A document is used only when every host in it is `https` on `foxlogin.app`
+  or a name under it. Anything else (a tampered or misconfigured document) is ignored and the
+  last good copy stays in use.
+- **Override (tests, self-hosting, staging).** `base_url` reads the document from that host
+  and trusts that host name; `discovery_url` reads it from another address;
+  `allowed_hosts=["auth.example.com", "http://localhost:8081"]` lets the document name other
+  hosts. `http` is accepted only for `localhost`, `127.0.0.1` and `::1`, and only when allowed
+  this way. `region_hosts` still pins a region's host.
+
+```python
+fox = FoxLogin(publishable_key="pk_live_eu_...", base_url="http://localhost:8081")
+doc = fox.get_discovery()  # the document in use (or the built-ins)
+
+# Any operation by its name (operationId in the API reference), also one newer than the package:
+fox.request("client.sessions.list")  # at the signed-in user's region
+url = fox.operation_url("oauth.start", params={"provider": "github"})  # a page to open
+
+admin = FoxLoginAdmin(secret_key=os.environ["FOXLOGIN_SECRET_KEY"])
+admin.request("users.sessions.revoke_all", params={"app_id": "app_...", "user_id": "usr_..."})
+```
+
+`request` fills the `{name}` placeholders of the path from `params` (URL-encoded), adds
+`query`, sends `body` as JSON and raises `FoxLoginError` like the typed methods.
+`verify_token` uses the document too: the key sets of every region (`jwks_uris`) and its
+`issuer`; `jwks_url`, `keys` and `issuer` still override them.
+
 ## Errors
 
 Every failure raises `FoxLoginError` with `status`, `code` (`invalid_credentials`,
