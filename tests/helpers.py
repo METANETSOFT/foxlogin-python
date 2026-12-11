@@ -49,6 +49,8 @@ def make_mock_transport(routes: Dict[str, Route]) -> "tuple[httpx.MockTransport,
 
     def handler(request: httpx.Request) -> httpx.Response:
         request.read()  # make request.content available to callers
+        if request.url.path == "/.well-known/foxlogin-configuration":  # a server without discovery: the built-ins
+            return httpx.Response(404, json={})
         calls.append(request)
         route = routes.get(request.url.path)
         if route is None:
@@ -68,6 +70,8 @@ def make_async_mock_transport(routes: Dict[str, Route]) -> "tuple[httpx.MockTran
 
     async def handler(request: httpx.Request) -> httpx.Response:
         await request.aread()
+        if request.url.path == "/.well-known/foxlogin-configuration":  # a server without discovery: the built-ins
+            return httpx.Response(404, json={})
         calls.append(request)
         route = routes.get(request.url.path)
         if route is None:

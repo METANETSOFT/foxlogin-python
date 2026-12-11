@@ -15,11 +15,13 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from jwt import PyJWK
 
+from . import _discovery
 from ._flows import without_none
 from ._http import request_sync
 from .errors import FoxLoginError
 from .types import Application, Labels, Passkey, Provider, SessionClaims, User, UserBatch, UserInvitation
 
+# The built-in issuer; the discovery document's ``issuer`` is used when it can be read.
 ISSUER = "https://api.foxlogin.app"
 DEFAULT_JWKS_URL = f"{ISSUER}/.well-known/jwks.json"
 _ALGORITHMS = ("EdDSA", "ML-DSA-44")
@@ -100,6 +102,32 @@ class _JWKSCache:
         if found is None:
             raise _invalid(f"No signing key for kid={kid!r}.")
         return found
+
+    def find(self, urls: List[str], kid: str, http_client: httpx.Client, force: bool) -> "tuple[Optional[_Key], List[FoxLoginError]]":
+        """The key in any of these key sets: cached ones, fetched when missing
+        or older than an hour (with ``force``, also when older than the
+        cooldown). A key set that cannot be read is skipped."""
+        errors: List[FoxLoginError] = []
+        for url in urls:
+            with self._lock:
+                entry = self._entries.get(url)
+            now = time.monotonic()
+            age = now - entry[1] if entry is not None else None
+            if entry is not None and age is not None and age < self._ttl and not (force and age >= self._cooldown):
+                keys = entry[0]
+            else:
+                try:
+                    keys = self._fetch(url, http_client)
+                except FoxLoginError as exc:
+                    errors.append(exc)
+                    keys = entry[0] if entry is not None else {}
+                else:
+                    with self._lock:
+                        self._entries[url] = (keys, now)
+            found = keys.get(kid)
+            if found is not None:
+                return found, errors
+        return None, errors
 
     @staticmethod
     def _fetch(url: str, http_client: httpx.Client) -> Dict[str, _Key]:
@@ -219,10 +247,10 @@ def ml_dsa_44_available() -> bool:
     return True
 
 
-def _check_claims(payload: Mapping[str, Any]) -> None:
+def _check_claims(payload: Mapping[str, Any], issuer: str = ISSUER) -> None:
     """exp (60 s leeway), nbf, iss and sub: the same for both algorithms."""
     now = int(time.time())
-    if payload.get("iss") != ISSUER:
+    if payload.get("iss") != issuer:
         raise _invalid("The token was not issued by Fox Login.")
     exp = payload.get("exp")
     if isinstance(exp, bool) or not isinstance(exp, (int, float)) or exp + _LEEWAY_SECONDS < now:
@@ -243,6 +271,9 @@ def verify_token(
     application_id: Optional[str] = None,
     keys: Any = None,
     http_client: Optional[httpx.Client] = None,
+    issuer: Optional[str] = None,
+    discovery_url: Optional[str] = None,
+    allowed_hosts: Optional[List[str]] = None,
 ) -> SessionClaims:
     """Verifies a session token on your backend without calling Fox Login
     for every request.
@@ -259,6 +290,15 @@ def verify_token(
     ML-DSA-44 needs a ``cryptography`` release with ML-DSA (see
     :func:`ml_dsa_44_available`); without it such a token is refused with
     ``invalid_token``, never accepted unchecked.
+
+    The key sets and the issuer come from the discovery document
+    (``jwks_uris``: one key set per region, so a region added later verifies
+    without an update; ``issuer``), read from ``discovery_url`` (default
+    ``https://api.foxlogin.app``) and kept like every other copy of it; an
+    unknown ``kid`` refreshes the document first. ``jwks_url`` (one key set)
+    and ``issuer`` override them; with ``jwks_url`` or ``keys`` no document is
+    read and the issuer is ``https://api.foxlogin.app`` unless ``issuer`` says
+    otherwise.
 
     Pass ``keys`` (a JWKS document or a mapping of kid to key) to verify
     offline in tests instead of fetching ``jwks_url``.
@@ -280,12 +320,29 @@ def verify_token(
         if not isinstance(kid, str) or not kid:
             raise _invalid("The token names no key (kid).")
 
+        expected_issuer = issuer or ISSUER
         if keys is not None:
             key = _normalize_keys(keys).get(kid)
             if key is None:
                 raise _invalid("No signing key for this token.")
+        elif jwks_url:
+            key = _default_cache.get_key(jwks_url, kid, http_client or _default_http_client)
         else:
-            key = _default_cache.get_key(jwks_url or DEFAULT_JWKS_URL, kid, http_client or _default_http_client)
+            http = http_client or _default_http_client
+            discovery = _discovery.shared_discovery(http, discovery_url, None, allowed_hosts)
+            doc = discovery.get(http)
+            expected_issuer = issuer or doc["issuer"]
+            key, errors = _default_cache.find(doc["jwks_uris"] or [DEFAULT_JWKS_URL], kid, http, False)
+            if key is None:
+                # A key of a region added later: read the document again, then its key sets.
+                discovery.refresh(http)
+                doc = discovery.current()
+                expected_issuer = issuer or doc["issuer"]
+                key, errors = _default_cache.find(doc["jwks_uris"] or [DEFAULT_JWKS_URL], kid, http, True)
+            if key is None:
+                if errors:
+                    raise errors[0]
+                raise _invalid(f"No signing key for kid={kid!r}.")
 
         if _alg_of_key(key) != alg:
             raise _invalid("The token's algorithm is not the algorithm of its key.")
@@ -296,7 +353,7 @@ def verify_token(
         else:
             _verify_ml_dsa_44(key, signature, signing_input)
         claims = _json_part(payload_part, "payload")
-        _check_claims(claims)
+        _check_claims(claims, expected_issuer)
     except FoxLoginError:
         raise
     except Exception as cause:  # noqa: BLE001
@@ -566,6 +623,8 @@ class FoxLoginAdmin:
         secret_key: Optional[str] = None,
         base_url: Optional[str] = None,
         http_client: Optional[httpx.Client] = None,
+        discovery_url: Optional[str] = None,
+        allowed_hosts: Optional[List[str]] = None,
     ) -> None:
         key = secret_key if secret_key is not None else api_key
         if not key or not key.startswith(("sk_", "fk_")):
@@ -575,8 +634,13 @@ class FoxLoginAdmin:
                 message="Use a secret key (sk_live_…) or an organization API key (fk_live_…).",
             )
         self._key = key
-        self._base = (base_url or ISSUER).rstrip("/")
+        # A base_url pins the Management API host; otherwise it is the document's ``management_api``.
+        self._base = base_url.rstrip("/") if base_url else None
         self._http = http_client or httpx.Client()
+        self._discovery = _discovery.Discovery(
+            discovery_url or self._base or _discovery.DEFAULT_DISCOVERY_BASE,
+            _discovery.HostPolicy((base_url, discovery_url), allowed_hosts or ()),
+        )
         self.applications = _Applications(self)
         self.users = _Users(self)
         self.invitations = _Invitations(self)
@@ -591,11 +655,55 @@ class FoxLoginAdmin:
     def __exit__(self, *exc_info: object) -> None:
         self.close()
 
+    def get_discovery(self) -> Dict[str, Any]:
+        """The discovery document in use (see :meth:`FoxLogin.get_discovery`)."""
+        return self._discovery.get(self._http)
+
+    def _host(self, doc: Mapping[str, Any]) -> str:
+        return self._base or doc["management_api"]
+
     def _call(self, method: str, path: str, body: Any = None) -> Any:
+        """A typed method's call: ``path`` is its built-in path under ``/v1``;
+        the operation's method and path come from the discovery document."""
+        doc = self._discovery.get(self._http)
+        method, full, _op = _discovery.resolve(doc, method, f"/v1{path}")
         return request_sync(
             self._http,
             method,
-            f"{self._base}/v1{path}",
+            f"{self._host(doc)}{full}",
+            headers={"Authorization": f"Bearer {self._key}"},
+            json_body=body,
+        )
+
+    def request(
+        self,
+        operation: str,
+        *,
+        params: Optional[Mapping[str, Any]] = None,
+        query: Optional[Mapping[str, Any]] = None,
+        body: Any = None,
+    ) -> Any:
+        """Sends any Management API operation of the discovery document by its
+        name (``operationId`` in the API reference), also one newer than this
+        package, with the key as Bearer::
+
+            admin.request("users.sessions.revoke_all", params={"app_id": "app_…", "user_id": "usr_…"})
+
+        ``{name}`` placeholders of the path come from ``params`` (URL-encoded).
+        Raises :class:`FoxLoginError` like the typed methods."""
+        doc = self._discovery.get(self._http)
+        op = _discovery.operation_of(doc, operation)
+        if op["server"] != "management":
+            raise FoxLoginError(
+                status=0,
+                code="wrong_server",
+                message=f'"{operation}" is not a Management API operation (server "{op["server"]}").',
+                details={"server": op["server"]},
+            )
+        return request_sync(
+            self._http,
+            op["method"],
+            f"{self._host(doc)}{_discovery.fill_path(op, params, query)}",
             headers={"Authorization": f"Bearer {self._key}"},
             json_body=body,
         )

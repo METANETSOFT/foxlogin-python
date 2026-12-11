@@ -102,6 +102,8 @@ class TwoRegions:
         self.wrong_region = wrong_region
 
     def _respond(self, r: httpx.Request) -> httpx.Response:
+        if r.url.path == "/.well-known/foxlogin-configuration":  # a server without discovery: the built-ins
+            return httpx.Response(404, json={})
         self.calls.append((r.url.host, _signed_in(r)))
         status, body = answer(r, self.wrong_region)
         return httpx.Response(status) if body is None else httpx.Response(status, json=body)
@@ -236,6 +238,8 @@ def test_an_eu_account_with_a_base_url_override_stays_on_that_host() -> None:
     seen: List[str] = []
 
     def handler(r: httpx.Request) -> httpx.Response:
+        if r.url.path == "/.well-known/foxlogin-configuration":  # a server without discovery: the built-ins
+            return httpx.Response(404, json={})
         seen.append(f"{r.url.scheme}://{r.url.host}:{r.url.port}")
         return httpx.Response(200, json={"secret": "S", "otpauth_url": "otpauth://x"})
 

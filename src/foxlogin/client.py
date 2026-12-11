@@ -6,12 +6,13 @@ import json
 import re
 import threading
 import time
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Union
 from urllib.parse import quote, urlencode
 
 import httpx
 
 from . import _flows, _regions
+from . import _discovery
 from ._http import request_sync
 from ._regions import UNSET, Unset
 from .errors import FoxLoginError
@@ -181,6 +182,8 @@ class FoxLogin:
         publishable_key: str,
         base_url: Optional[str] = None,
         region_hosts: Optional[Mapping[str, str]] = None,
+        discovery_url: Optional[str] = None,
+        allowed_hosts: Optional[Sequence[str]] = None,
         storage: Optional[SessionStorage] = None,
         http_client: Optional[httpx.Client] = None,
     ) -> None:
@@ -196,6 +199,13 @@ class FoxLogin:
         self._listeners: Set[Listener] = set()
         self._session: Optional[_Stored] = None
         self._host_overrides = _regions.normalize_hosts(region_hosts)
+        self._explicit_base = base_url.rstrip("/") if base_url else None
+        # Hosts and paths: the discovery document, read from the entry host (or discovery_url).
+        self._discovery = _discovery.Discovery(
+            discovery_url or self.base_url,
+            _discovery.HostPolicy((base_url, discovery_url), allowed_hosts or ()),
+            store=self._storage,
+        )
         self._entry_region = _regions.entry_region(publishable_key)
         self._config: Optional[AppConfig] = None
         # Email -> host of its region (from sign-up or locate); mfa token -> host that issued it.
@@ -252,21 +262,110 @@ class FoxLogin:
     # -- HTTP ----------------------------------------------------------------
 
     def _get(self, path: str, host: Optional[str] = None) -> Any:
-        return request_sync(
-            self._http,
-            "GET",
-            f"{host or self.base_url}{path}",
-            headers={"X-Fox-Publishable-Key": self._key},
-        )
+        return self._send("GET", path, host or self._entry_host(), {}, None)
 
     def _post(self, path: str, body: Any, host: Optional[str] = None) -> Any:
+        return self._post_at(path, body, host)
+
+    def _post_at(self, path: str, body: Any, host: Optional[str]) -> Any:
+        return self._send("POST", path, host or self._entry_host(), {}, body)
+
+    def _document(self) -> _discovery.DiscoveryDocument:
+        return self._discovery.get(self._http)
+
+    def _send(self, method: str, path: str, host: str, headers: Mapping[str, str], body: Any) -> Any:
+        """A call with the publishable key. ``path`` is a built-in path: its
+        operation's method and path come from the discovery document."""
+        method, path, _op = _discovery.resolve(self._document(), method, path)
         return request_sync(
             self._http,
-            "POST",
-            f"{host or self.base_url}{path}",
-            headers={"X-Fox-Publishable-Key": self._key},
+            method,
+            f"{host}{path}",
+            headers={"X-Fox-Publishable-Key": self._key, **headers},
             json_body=body,
         )
+
+    def get_discovery(self) -> _discovery.DiscoveryDocument:
+        """The discovery document in use: which regions exist, their hosts and
+        every operation's method, path and kind of server. Read on first use
+        and kept for its ``max-age``; the built-in defaults when Fox Login
+        could not be reached yet."""
+        return self._document()
+
+    def request(
+        self,
+        operation: str,
+        *,
+        params: Optional[Mapping[str, Any]] = None,
+        query: Optional[Mapping[str, Any]] = None,
+        body: Any = None,
+        region: Optional[str] = None,
+    ) -> Any:
+        """Sends any end-user operation of the discovery document by its name
+        (``operationId`` in the API reference), also one newer than this
+        package. ``{name}`` placeholders of its path come from ``params``. It
+        goes to ``region``'s host, else the signed-in account's region with
+        its access token (following one ``409 wrong_region``), else the
+        publishable key's region. Raises :class:`FoxLoginError` like the
+        typed methods. Management operations need :meth:`FoxLoginAdmin.request`."""
+        op = _discovery.operation_of(self._document(), operation)
+        if op["server"] != "region":
+            raise FoxLoginError(
+                status=0,
+                code="wrong_server",
+                message=(
+                    f'"{operation}" is a page the browser opens: use operation_url().'
+                    if op["server"] == "hosted"
+                    else f'"{operation}" is not an end-user API operation (server "{op['server']}").'
+                ),
+                details={"server": op["server"]},
+            )
+        path = _discovery.fill_path(op, params, query)
+        token = self.get_token()
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        if region:
+            host = self._host_of(region)
+        elif token:
+            return self._at_account_host(op["method"], path, body, token)
+        else:
+            host = self._entry_host()
+        return request_sync(
+            self._http,
+            op["method"],
+            f"{host}{path}",
+            headers={"X-Fox-Publishable-Key": self._key, **headers},
+            json_body=body,
+        )
+
+    def operation_url(
+        self,
+        operation: str,
+        *,
+        params: Optional[Mapping[str, Any]] = None,
+        query: Optional[Mapping[str, Any]] = None,
+        region: Optional[str] = None,
+    ) -> str:
+        """The full URL of an operation, for pages the browser opens
+        (``hosted`` operations such as ``hosted.sign_in`` or ``oauth.start``):
+        at ``region``'s host, else the signed-in account's, else the
+        publishable key's."""
+        op = _discovery.operation_of(self._document(), operation)
+        host = self._host_of(region) if region else self.account_host()
+        return f"{host}{_discovery.fill_path(op, params, query)}"
+
+    def _entry_host(self) -> str:
+        """The host of the publishable key's region (``base_url`` when set)."""
+        return self._host_of(self._entry_region)
+
+    def _entry_host_now(self) -> str:
+        """The entry host without reading the document (URL builders)."""
+        override = self._host_overrides.get(self._entry_region)
+        if override:
+            return override
+        if self._explicit_base:
+            return self._explicit_base
+        host = self._discovery.current()["regions"].get(self._entry_region, {}).get("host")
+        return host or self.base_url
 
     # -- regions -------------------------------------------------------------
 
@@ -277,11 +376,21 @@ class FoxLogin:
             return None
 
     def _host_of(self, region: str) -> str:
-        """Host of a region: an override, the application's map, or
-        ``https://<region>.auth.foxlogin.app``."""
-        override = self._host_overrides.get(region.upper())
+        """Host of a region: an override (``region_hosts``; ``base_url`` for the
+        publishable key's region), the discovery document, the application's
+        map, or ``https://<region>.auth.foxlogin.app``."""
+        r = region.upper()
+        override = self._host_overrides.get(r)
         if override:
             return override
+        if self._explicit_base and r == self._entry_region:
+            return self._explicit_base
+        host = (self._document())["regions"].get(r, {}).get("host")
+        if host:
+            return host
+        if r == self._entry_region:
+            # The application's map is read from the entry host.
+            return self.base_url
         return _regions.host_from_config(self._config_or_none(), region)
 
     def region_for_country(self, country: str) -> str:
@@ -303,7 +412,7 @@ class FoxLogin:
         except FoxLoginError as exc:
             if exc.code in _regions.LOCATE_FATAL_CODES:
                 raise
-            return self.base_url  # older servers: single region
+            return self._entry_host()  # older servers: single region
         host = _regions.located_host(answer, self._host_overrides)
         self._email_hosts[key] = host
         return host
@@ -320,7 +429,7 @@ class FoxLogin:
         except FoxLoginError as exc:
             if exc.code in _regions.LOCATE_FATAL_CODES:
                 raise
-            return self.base_url  # older servers: single region
+            return self._entry_host()  # older servers: single region
         host = _regions.located_host(answer, self._host_overrides)
         self._email_hosts[key] = host
         return host
@@ -329,14 +438,14 @@ class FoxLogin:
         """Host of the region the signed-in account lives in: every call after
         sign-in goes there, whichever host the sign-in went to."""
         if session is None:
-            return self.base_url
+            return self._entry_host()
         host, region = _regions.account_host(
             session.host,
             session.host_region,
             session.user,
             session.access_token,
             self._host_overrides,
-            self.base_url,
+            self._entry_host(),
             self._entry_region,
         )
         return host if host is not None else self._host_of(region or "")
@@ -351,13 +460,9 @@ class FoxLogin:
         """A call after sign-in at the account's host (``token`` ``None`` sends
         no Authorization); follows one ``409 wrong_region`` and remembers the
         host it names."""
-        headers = {"X-Fox-Publishable-Key": self._key}
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
         try:
-            return request_sync(
-                self._http, method, f"{self._session_host(self._current())}{path}", headers=headers, json_body=body
-            )
+            return self._send(method, path, self._session_host(self._current()), headers, body)
         except FoxLoginError as exc:
             retry_host = _regions.wrong_region_host(exc, self._host_overrides)
             if retry_host is None:
@@ -367,7 +472,7 @@ class FoxLogin:
                 session = self._session = self._session.with_host(retry_host, region) if self._session else None
             if session is not None:
                 self._storage.set(self._storage_key, session.to_json())
-            return request_sync(self._http, method, f"{retry_host}{path}", headers=headers, json_body=body)
+            return self._send(method, path, retry_host, headers, body)
 
     def _save(self, user: User, token_pair: TokenPair, host: Optional[str] = None) -> None:
         with self._lock:
@@ -448,7 +553,7 @@ class FoxLogin:
         return result if isinstance(result, dict) else {"status": "verification_sent"}
 
     def _complete_sign_in(self, path: str, body: Dict[str, Any], host: Optional[str] = None) -> SignInResult:
-        host = host or self.base_url
+        host = host or self._entry_host()
         result: Union[Session, MfaRequired] = self._post(path, body, host)
         step = _regions.sign_in_step(result)
         if step:
@@ -476,7 +581,7 @@ class FoxLogin:
         """Second step when a sign-in returned ``mfa_required``: a TOTP or
         recovery code, or with ``factor="sms"`` the code texted by
         :meth:`send_mfa_sms_code`. Sent to the region that issued ``mfa_token``."""
-        host = self._mfa_hosts.get(mfa_token) or self.base_url
+        host = self._mfa_hosts.get(mfa_token) or self._entry_host()
         body: Dict[str, Any] = {"mfa_token": mfa_token, "code": code}
         if factor is not None:
             body["factor"] = factor
@@ -503,7 +608,7 @@ class FoxLogin:
         answer = self._mfa_call("/v1/client/mfa/totp/enable", {"code": code}, mfa_token) or {}
         user: Optional[User] = None
         if mfa_token and answer.get("user") and answer.get("access_token"):
-            host = self._mfa_hosts.pop(mfa_token, None) or self.base_url
+            host = self._mfa_hosts.pop(mfa_token, None) or self._entry_host()
             self._save(answer["user"], answer, host)
             user = answer["user"]
         return {"recovery_codes": list(answer.get("recovery_codes") or []), "user": user}
@@ -517,7 +622,7 @@ class FoxLogin:
         """A 2FA call with the access token, or (during a sign-in) with the
         setup ``mfa_token`` at the region that issued it."""
         if mfa_token:
-            host = self._mfa_hosts.get(mfa_token) or self.base_url
+            host = self._mfa_hosts.get(mfa_token) or self._entry_host()
             return self._post(path, {**body, "mfa_token": mfa_token}, host)
         token = self.get_token()
         if not token:
@@ -609,7 +714,8 @@ class FoxLogin:
         Login picks the Google app itself (its own, or the application's own
         when set up in the dashboard), so this URL is the same in both modes.
         Keep ``state`` (e.g. in the user's session) and compare it on return."""
-        return google_sign_in_url(self.base_url, self._key, redirect_uri, state, country)
+        return _discovery.relocate(self._discovery.current(), google_sign_in_url(self._entry_host_now(), self._key, redirect_uri, state, country)
+        )
 
     def exchange_google_code(self, *, code: str, region: Optional[str] = None) -> SignInResult:
         """On the redirect URI: exchanges the ``fox_code`` query parameter for a
@@ -619,7 +725,7 @@ class FoxLogin:
         ``fox_status=country_required`` and ``fox_ticket`` instead, ask the
         user's country and call :meth:`complete_google_sign_up`; ``fox_error``
         means the sign-in did not finish."""
-        host = self._host_of(region) if region else self.base_url
+        host = self._host_of(region) if region else self._entry_host()
         return self._complete_sign_in("/v1/client/oauth/token", {"code": code}, host)
 
     def handle_redirect(self, url: str, *, state: Optional[str] = None) -> Optional[GoogleRedirectResult]:
@@ -760,7 +866,7 @@ class FoxLogin:
     def _host_of_token(self, token: str, prefix: str) -> str:
         """Host of the region a token names (``prt_tr_…``), else the entry host."""
         region = _flows.region_of_token(token, prefix)
-        return self._host_of(region) if region else self.base_url
+        return self._host_of(region) if region else self._entry_host()
 
     def _authed(self, method: str, path: str, body: Any = None) -> Any:
         """A call for the signed-in user, at their region."""
@@ -885,7 +991,10 @@ class FoxLogin:
         ``"microsoft"``, ``"github"`` or ``"apple"``); redirect the browser to
         it. The return is handled by :meth:`handle_redirect`, as for Google.
         Keep ``state`` and compare it on return."""
-        return _flows.oauth_sign_in_url(self.base_url, self._key, provider, redirect_uri, state, country)
+        return _discovery.relocate(
+            self._discovery.current(),
+            _flows.oauth_sign_in_url(self._entry_host_now(), self._key, provider, redirect_uri, state, country),
+        )
 
     def send_magic_link(self, *, email: str, redirect_uri: str) -> Dict[str, str]:
         """Emails a sign-in link that returns to ``redirect_uri`` (one of the
@@ -901,7 +1010,7 @@ class FoxLogin:
         """Signs in with the ``fox_magic`` query parameter of a magic link;
         pass its ``fox_region`` as ``region``. :meth:`handle_redirect` does
         both for you."""
-        host = self._host_of(region) if region else self.base_url
+        host = self._host_of(region) if region else self._entry_host()
         return self._complete_sign_in("/v1/client/sign_in/magic_link/verify", {"token": token}, host)
 
     # -- SMS as a second factor ----------------------------------------------
@@ -910,7 +1019,7 @@ class FoxLogin:
         """During a sign-in that returned ``mfa_required`` with ``"sms"`` in
         ``factors``: texts the code. Then
         ``verify_mfa(mfa_token=..., code=..., factor="sms")``."""
-        host = self._mfa_hosts.get(mfa_token) or self.base_url
+        host = self._mfa_hosts.get(mfa_token) or self._entry_host()
         return self._post("/v1/client/sign_in/mfa/sms", {"mfa_token": mfa_token}, host)
 
     def setup_sms_mfa(self, *, phone: str, mfa_token: Optional[str] = None) -> Dict[str, str]:
@@ -929,7 +1038,7 @@ class FoxLogin:
         answer = self._mfa_call("/v1/client/mfa/sms/enable", {"code": code}, mfa_token) or {}
         user: Optional[User] = None
         if mfa_token and answer.get("user") and answer.get("access_token"):
-            host = self._mfa_hosts.pop(mfa_token, None) or self.base_url
+            host = self._mfa_hosts.pop(mfa_token, None) or self._entry_host()
             self._save(answer["user"], answer, host)
             user = answer["user"]
         return {"factor": "sms", "phone": answer.get("phone"), "user": user}
@@ -984,14 +1093,14 @@ class FoxLogin:
     def start_passkey_mfa(self, *, mfa_token: str) -> PasskeyChallenge:
         """During a sign-in that returned ``mfa_required`` with ``"passkey"``
         in ``factors``: the request options for the user's passkey."""
-        host = self._mfa_hosts.get(mfa_token) or self.base_url
+        host = self._mfa_hosts.get(mfa_token) or self._entry_host()
         return _flows.challenge(  # type: ignore[return-value]
             self._post("/v1/client/sign_in/mfa/passkey", {"mfa_token": mfa_token}, host)
         )
 
     def finish_passkey_mfa(self, *, mfa_token: str, passkey_token: str, credential: Dict[str, Any]) -> User:
         """The passkey as the second factor: finishes the sign-in."""
-        host = self._mfa_hosts.get(mfa_token) or self.base_url
+        host = self._mfa_hosts.get(mfa_token) or self._entry_host()
         session: Session = self._post(
             "/v1/client/sign_in/mfa/passkey/verify",
             {"mfa_token": mfa_token, "passkey_token": passkey_token, "credential": credential},
@@ -1017,8 +1126,11 @@ class FoxLogin:
         browser to it. ``code_challenge`` comes from
         :func:`foxlogin.create_pkce`; keep its ``code_verifier`` and ``state``
         (e.g. in the visitor's server-side session) for the return."""
-        return _flows.hosted_sign_in_url(
-            self.base_url, self._key, redirect_uri, state, code_challenge, locale, page
+        return _discovery.relocate(
+            self._discovery.current(),
+            _flows.hosted_sign_in_url(
+                self._entry_host_now(), self._key, redirect_uri, state, code_challenge, locale, page
+            ),
         )
 
     def exchange_hosted_code(
@@ -1027,7 +1139,7 @@ class FoxLogin:
         """Exchanges the ``code`` a hosted page returned for a session, at the
         region in ``fox_region`` (pass it as ``region``). A refusal is
         ``invalid_grant`` (400) with ``details["reason"]``."""
-        host = self._host_of(region) if region else self.base_url
+        host = self._host_of(region) if region else self._entry_host()
         return self._complete_sign_in(
             "/v1/client/hosted/token",
             {"code": code, "code_verifier": code_verifier, "redirect_uri": redirect_uri},
@@ -1058,15 +1170,15 @@ class FoxLogin:
         session = self._current()
         if session is None or not session.session_id:
             return None
-        return _flows.hosted_sign_out_url(
+        return _discovery.relocate(self._discovery.current(), _flows.hosted_sign_out_url(
             self._session_host(session), self._key, redirect_uri, session.session_id, state, locale
-        )
+        ))
 
     def sign_out(self) -> None:
         """Ends the session on the server (at the user's region) and locally."""
         with self._lock:
             session = self._session
-        host = self._session_host(session) if session is not None else self.base_url
+        host = self._session_host(session) if session is not None else self._entry_host()
         self._clear()
         if session is not None:
             try:
