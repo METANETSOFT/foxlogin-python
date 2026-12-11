@@ -335,7 +335,7 @@ def verify_token(
             key, errors = _default_cache.find(doc["jwks_uris"] or [DEFAULT_JWKS_URL], kid, http, False)
             if key is None:
                 # A key of a region added later: read the document again, then its key sets.
-                discovery.refresh(http)
+                discovery.refresh_if_older(http, _REFETCH_COOLDOWN_SECONDS)
                 doc = discovery.current()
                 expected_issuer = issuer or doc["issuer"]
                 key, errors = _default_cache.find(doc["jwks_uris"] or [DEFAULT_JWKS_URL], kid, http, True)

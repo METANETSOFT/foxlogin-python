@@ -493,6 +493,13 @@ class Discovery:
                 except Exception:  # noqa: BLE001
                     pass
 
+    def refresh_if_older(self, http: httpx.Client, age: float) -> None:
+        """Reads the document again unless the copy is younger than ``age``
+        seconds (an unknown key id must not make every bad token read it)."""
+        copy = self._copy
+        if (copy is None or self._now() - copy.fetched_at >= age) and self._may_retry():
+            self.refresh(http)
+
     def _refresh_in_background(self, http: httpx.Client) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
