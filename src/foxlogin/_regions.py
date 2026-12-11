@@ -9,7 +9,10 @@ user's region.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional
+import base64
+import json
+import re
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from .errors import FoxLoginError
@@ -165,6 +168,66 @@ def wrong_region_host(exc: FoxLoginError, overrides: Mapping[str, str]) -> Optio
         return None
     region = str(exc.details.get("region") or "").upper()
     return overrides.get(region) or exc.details["host"].rstrip("/")
+
+
+def entry_region(publishable_key: str) -> str:
+    """The region of the publishable key (``EU`` for ``pk_live_eu_…``), else ``""``."""
+    m = re.match(r"^pk_(?:live|test)_([a-z]{2})_", publishable_key)
+    return m.group(1).upper() if m else ""
+
+
+def rgn_of_token(token: str) -> Optional[str]:
+    """The ``rgn`` claim of a JWT (read, not verified); ``None`` when it has none."""
+    parts = token.split(".") if isinstance(token, str) else []
+    if len(parts) < 2:
+        return None
+    try:
+        payload = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+    except (ValueError, TypeError):
+        return None
+    rgn = claims.get("rgn") if isinstance(claims, dict) else None
+    return rgn.upper() if isinstance(rgn, str) and rgn.strip() else None
+
+
+def account_region(user: Mapping[str, Any], access_token: str) -> Optional[str]:
+    """The region the signed-in account lives in: the user's ``region``, else
+    the ``rgn`` claim of the access token, else the region in the user id
+    (``usr_tr_…``). ``None`` when none names one."""
+    region = user.get("region")
+    if isinstance(region, str) and region.strip():
+        return region.upper()
+    rgn = rgn_of_token(access_token)
+    if rgn:
+        return rgn
+    m = re.match(r"^usr_([a-z]{2})_", str(user.get("id") or ""))
+    return m.group(1).upper() if m else None
+
+
+def account_host(
+    host: Optional[str],
+    host_region: Optional[str],
+    user: Mapping[str, Any],
+    access_token: str,
+    overrides: Mapping[str, str],
+    base_url: str,
+    entry: str,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Where calls after sign-in go: ``(host, None)``, or ``(None, region)``
+    when the host of ``region`` comes from the application's map. A host a
+    region named with ``409 wrong_region`` (``host_region`` set) wins; a stored
+    host without it (the host the sign-in went to) is used only when nothing
+    names the account's region. The entry region's host is ``base_url``."""
+    if host and host_region:
+        return host, None
+    region = account_region(user, access_token)
+    if region is None:
+        return host or base_url, None
+    if overrides.get(region):
+        return overrides[region], None
+    if region == entry:
+        return base_url, None
+    return None, region
 
 
 def located_host(answer: Mapping[str, Any], overrides: Mapping[str, str]) -> str:

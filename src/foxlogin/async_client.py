@@ -72,6 +72,7 @@ class AsyncFoxLogin:
         self._session: Optional[_Stored] = None
         self._loaded = False
         self._host_overrides = _regions.normalize_hosts(region_hosts)
+        self._entry_region = _regions.entry_region(publishable_key)
         self._config: Optional[AppConfig] = None
         # Email -> host of its region (from sign-up or locate); mfa token -> host that issued it.
         self._email_hosts: Dict[str, str] = {}
@@ -204,9 +205,48 @@ class AsyncFoxLogin:
         return host
 
     async def _session_host(self, session: Optional[_Stored]) -> str:
+        """Host of the region the signed-in account lives in: every call after
+        sign-in goes there, whichever host the sign-in went to."""
         if session is None:
             return self.base_url
-        return session.host or await self._host_of(session.user["region"])
+        host, region = _regions.account_host(
+            session.host,
+            session.host_region,
+            session.user,
+            session.access_token,
+            self._host_overrides,
+            self.base_url,
+            self._entry_region,
+        )
+        return host if host is not None else await self._host_of(region or "")
+
+    async def account_host(self) -> str:
+        """The host of the region the signed-in user's account lives in (the
+        entry host when signed out). For your own calls to the end-user API
+        with :meth:`get_token`."""
+        await self._ensure_loaded()
+        return await self._session_host(self._session)
+
+    async def _at_account_host(self, method: str, path: str, body: Any, token: Optional[str]) -> Any:
+        """A call after sign-in at the account's host (``token`` ``None`` sends
+        no Authorization); follows one ``409 wrong_region`` and remembers the
+        host it names."""
+        headers = {"X-Fox-Publishable-Key": self._key}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            return await request_async(
+                self._http, method, f"{await self._session_host(self._session)}{path}", headers=headers, json_body=body
+            )
+        except FoxLoginError as exc:
+            retry_host = _regions.wrong_region_host(exc, self._host_overrides)
+            if retry_host is None:
+                raise
+            region = str(exc.details.get("region") or "").upper()
+            if self._session is not None:
+                self._session = self._session.with_host(retry_host, region)
+                await self._storage.set(self._storage_key, self._session.to_json())
+            return await request_async(self._http, method, f"{retry_host}{path}", headers=headers, json_body=body)
 
     async def _save(self, user: User, token_pair: TokenPair, host: Optional[str] = None) -> None:
         current = self._session
@@ -217,6 +257,8 @@ class AsyncFoxLogin:
             time.time() + token_pair["expires_in"],
             host or (current.host if current else None),
             token_pair.get("session_id") or (current.session_id if current else None),
+            # A new sign-in (host given) drops a host learned from wrong_region.
+            None if host else (current.host_region if current else None),
         )
         await self._storage.set(self._storage_key, self._session.to_json())
         self._emit()
@@ -353,13 +395,7 @@ class AsyncFoxLogin:
         token = await self.get_token()
         if not token:
             raise FoxLoginError(status=401, code="signed_out", message="Sign in first.")
-        return await request_async(
-            self._http,
-            "POST",
-            f"{await self._session_host(self._session)}{path}",
-            headers={"X-Fox-Publishable-Key": self._key, "Authorization": f"Bearer {token}"},
-            json_body=body,
-        )
+        return await self._at_account_host("POST", path, body, token)
 
     # -- SMS ---------------------------------------------------------------
 
@@ -521,15 +557,16 @@ class AsyncFoxLogin:
         session = self._session
         if session is None:
             return None
-        host = await self._session_host(session)
         try:
-            pair: TokenPair = await self._post("/v1/client/token", {"refresh_token": session.refresh_token}, host)
+            pair: TokenPair = await self._at_account_host(
+                "POST", "/v1/client/token", {"refresh_token": session.refresh_token}, None
+            )
         except FoxLoginError as exc:
             if exc.status == 401:
                 await self._clear()
                 return None
             raise
-        await self._save(session.user, pair, host)
+        await self._save(session.user, pair)
         return pair["access_token"]
 
     async def get_profile(self) -> User:
@@ -557,13 +594,7 @@ class AsyncFoxLogin:
         token = await self.get_token()
         if not token:
             raise FoxLoginError(status=401, code="signed_out", message="Sign in first.")
-        user: User = await request_async(
-            self._http,
-            method,
-            f"{await self._session_host(self._session)}/v1/client/profile",
-            headers={"Authorization": f"Bearer {token}"},
-            json_body=body,
-        )
+        user: User = await self._at_account_host(method, "/v1/client/profile", body, token)
         if self._session is not None:
             self._session = self._session.with_user(user)
             await self._storage.set(self._storage_key, self._session.to_json())
@@ -582,13 +613,7 @@ class AsyncFoxLogin:
         token = await self.get_token()
         if not token:
             raise FoxLoginError(status=401, code="signed_out", message="Sign in first.")
-        return await request_async(
-            self._http,
-            method,
-            f"{await self._session_host(self._current())}{path}",
-            headers={"X-Fox-Publishable-Key": self._key, "Authorization": f"Bearer {token}"},
-            json_body=body,
-        )
+        return await self._at_account_host(method, path, body, token)
 
     async def _post_following_region(self, path: str, body: Any, host: str) -> "tuple[Any, str]":
         """Posts, following one ``wrong_region`` answer. Returns the result and

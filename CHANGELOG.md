@@ -5,6 +5,14 @@
 Pre-release: it follows server features that are not on the production service yet. Brings the
 Python SDK up to the JavaScript SDK 0.10.0-beta.1 (sync and async clients).
 
+- Calls after sign-in go to the account's region: refresh, sign-out, profile, two-factor
+  setup, step-up, passkeys and SMS go to the host of the region the account lives in (the
+  user's `region`, else the token's `rgn`, else the `usr_<region>_` id), whichever host the
+  sign-in went to. Before, a stored session could keep the entry host (EU) for an account in
+  TR and those calls were refused (`401 invalid_token`; a refused refresh signed out), and
+  with a `base_url` override an account of the entry region was sent to the public host. A
+  `409 wrong_region` on such a call is followed once and its host remembered. New
+  `account_host()`: that host, for your own calls with the access token.
 - **Token verification.** `verify_token` picks the key by the token's `kid` and accepts
   ML-DSA-44 tokens (FIPS 204, RFC 9964, JWK type `AKP`) next to EdDSA, for applications that
   set `token_alg`. A token whose `alg` is not the algorithm of its key is refused. ML-DSA is

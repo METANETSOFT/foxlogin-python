@@ -69,10 +69,12 @@ Listener = Callable[[AuthState], None]
 
 
 class _Stored:
-    """The stored session. ``host`` is the user's region host: refresh,
-    sign-out and profile calls go there."""
+    """The stored session. ``host`` is a host a region named for this account
+    with ``409 wrong_region`` (``host_region`` is set then). Without
+    ``host_region`` it is the host the sign-in went to, kept by older versions
+    and not used: calls after sign-in go to the host of the account's region."""
 
-    __slots__ = ("user", "refresh_token", "access_token", "expires_at", "host", "session_id")
+    __slots__ = ("user", "refresh_token", "access_token", "expires_at", "host", "session_id", "host_region")
 
     def __init__(
         self,
@@ -82,6 +84,7 @@ class _Stored:
         expires_at: float,
         host: Optional[str] = None,
         session_id: Optional[str] = None,
+        host_region: Optional[str] = None,
     ) -> None:
         self.user = user
         self.refresh_token = refresh_token
@@ -89,14 +92,29 @@ class _Stored:
         self.expires_at = expires_at
         self.host = host
         self.session_id = session_id
+        self.host_region = host_region
 
     def with_user(self, user: User) -> "_Stored":
-        return _Stored(user, self.refresh_token, self.access_token, self.expires_at, self.host, self.session_id)
+        return _Stored(
+            user, self.refresh_token, self.access_token, self.expires_at, self.host, self.session_id, self.host_region
+        )
+
+    def with_host(self, host: str, region: str) -> "_Stored":
+        """After ``409 wrong_region``: the host the account's region named."""
+        return _Stored(
+            self.user, self.refresh_token, self.access_token, self.expires_at, host, self.session_id, region or "?"
+        )
 
     def with_access(self, access_token: str, expires_at: float, session_id: Optional[str]) -> "_Stored":
         """After ``step_up``: a fresh access token, the same refresh token."""
         return _Stored(
-            self.user, self.refresh_token, access_token, expires_at, self.host, session_id or self.session_id
+            self.user,
+            self.refresh_token,
+            access_token,
+            expires_at,
+            self.host,
+            session_id or self.session_id,
+            self.host_region,
         )
 
     def to_json(self) -> str:
@@ -110,6 +128,8 @@ class _Stored:
             data["host"] = self.host
         if self.session_id:
             data["session_id"] = self.session_id
+        if self.host_region:
+            data["host_region"] = self.host_region
         return json.dumps(data)
 
     @classmethod
@@ -117,6 +137,7 @@ class _Stored:
         data = json.loads(raw)
         host = data.get("host")
         sid = data.get("session_id")
+        hr = data.get("host_region")
         return cls(
             data["user"],
             data["refresh_token"],
@@ -124,6 +145,7 @@ class _Stored:
             data["expires_at"],
             host if isinstance(host, str) and host else None,
             sid if isinstance(sid, str) and sid else None,
+            hr if isinstance(hr, str) and hr else None,
         )
 
 
@@ -174,6 +196,7 @@ class FoxLogin:
         self._listeners: Set[Listener] = set()
         self._session: Optional[_Stored] = None
         self._host_overrides = _regions.normalize_hosts(region_hosts)
+        self._entry_region = _regions.entry_region(publishable_key)
         self._config: Optional[AppConfig] = None
         # Email -> host of its region (from sign-up or locate); mfa token -> host that issued it.
         self._email_hosts: Dict[str, str] = {}
@@ -303,9 +326,48 @@ class FoxLogin:
         return host
 
     def _session_host(self, session: Optional[_Stored]) -> str:
+        """Host of the region the signed-in account lives in: every call after
+        sign-in goes there, whichever host the sign-in went to."""
         if session is None:
             return self.base_url
-        return session.host or self._host_of(session.user["region"])
+        host, region = _regions.account_host(
+            session.host,
+            session.host_region,
+            session.user,
+            session.access_token,
+            self._host_overrides,
+            self.base_url,
+            self._entry_region,
+        )
+        return host if host is not None else self._host_of(region or "")
+
+    def account_host(self) -> str:
+        """The host of the region the signed-in user's account lives in (the
+        entry host when signed out). For your own calls to the end-user API
+        with :meth:`get_token`."""
+        return self._session_host(self._current())
+
+    def _at_account_host(self, method: str, path: str, body: Any, token: Optional[str]) -> Any:
+        """A call after sign-in at the account's host (``token`` ``None`` sends
+        no Authorization); follows one ``409 wrong_region`` and remembers the
+        host it names."""
+        headers = {"X-Fox-Publishable-Key": self._key}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            return request_sync(
+                self._http, method, f"{self._session_host(self._current())}{path}", headers=headers, json_body=body
+            )
+        except FoxLoginError as exc:
+            retry_host = _regions.wrong_region_host(exc, self._host_overrides)
+            if retry_host is None:
+                raise
+            region = str(exc.details.get("region") or "").upper()
+            with self._lock:
+                session = self._session = self._session.with_host(retry_host, region) if self._session else None
+            if session is not None:
+                self._storage.set(self._storage_key, session.to_json())
+            return request_sync(self._http, method, f"{retry_host}{path}", headers=headers, json_body=body)
 
     def _save(self, user: User, token_pair: TokenPair, host: Optional[str] = None) -> None:
         with self._lock:
@@ -317,6 +379,8 @@ class FoxLogin:
             time.time() + token_pair["expires_in"],
             host or (current.host if current else None),
             token_pair.get("session_id") or (current.session_id if current else None),
+            # A new sign-in (host given) drops a host learned from wrong_region.
+            None if host else (current.host_region if current else None),
         )
         with self._lock:
             self._session = session
@@ -458,15 +522,7 @@ class FoxLogin:
         token = self.get_token()
         if not token:
             raise FoxLoginError(status=401, code="signed_out", message="Sign in first.")
-        with self._lock:
-            session = self._session
-        return request_sync(
-            self._http,
-            "POST",
-            f"{self._session_host(session)}{path}",
-            headers={"X-Fox-Publishable-Key": self._key, "Authorization": f"Bearer {token}"},
-            json_body=body,
-        )
+        return self._at_account_host("POST", path, body, token)
 
     # -- SMS ---------------------------------------------------------------
 
@@ -650,15 +706,16 @@ class FoxLogin:
             session = self._session
         if session is None:
             return None
-        host = self._session_host(session)
         try:
-            pair: TokenPair = self._post("/v1/client/token", {"refresh_token": session.refresh_token}, host)
+            pair: TokenPair = self._at_account_host(
+                "POST", "/v1/client/token", {"refresh_token": session.refresh_token}, None
+            )
         except FoxLoginError as exc:
             if exc.status == 401:
                 self._clear()
                 return None
             raise
-        self._save(session.user, pair, host)
+        self._save(session.user, pair)
         return pair["access_token"]
 
     def get_profile(self) -> User:
@@ -686,15 +743,7 @@ class FoxLogin:
         token = self.get_token()
         if not token:
             raise FoxLoginError(status=401, code="signed_out", message="Sign in first.")
-        with self._lock:
-            session = self._session
-        user: User = request_sync(
-            self._http,
-            method,
-            f"{self._session_host(session)}/v1/client/profile",
-            headers={"Authorization": f"Bearer {token}"},
-            json_body=body,
-        )
+        user: User = self._at_account_host(method, "/v1/client/profile", body, token)
         self._update_stored_user(user)
         return user
 
@@ -718,13 +767,7 @@ class FoxLogin:
         token = self.get_token()
         if not token:
             raise FoxLoginError(status=401, code="signed_out", message="Sign in first.")
-        return request_sync(
-            self._http,
-            method,
-            f"{self._session_host(self._current())}{path}",
-            headers={"X-Fox-Publishable-Key": self._key, "Authorization": f"Bearer {token}"},
-            json_body=body,
-        )
+        return self._at_account_host(method, path, body, token)
 
     def _post_following_region(self, path: str, body: Any, host: str) -> "tuple[Any, str]":
         """Posts, following one ``wrong_region`` answer. Returns the result and
