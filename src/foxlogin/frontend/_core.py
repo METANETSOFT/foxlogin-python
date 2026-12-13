@@ -21,6 +21,7 @@ from .._regions import UNSET, Unset
 from ..errors import FoxLoginError
 from ..storage import SessionStorage, memory_storage
 from ..types import AppConfig, IpCheck, MfaRequired, Session, SignInResult, TokenPair, User
+from ..validate import identifier_kind
 
 _REGION_RE = re.compile(r"^pk_(?:live|test)_([a-z]{2})_")
 
@@ -200,6 +201,8 @@ class FoxLoginFrontend:
         # Email -> host of its region (from sign-up or locate); mfa token -> host that issued it.
         self._email_hosts: Dict[str, str] = {}
         self._mfa_hosts: Dict[str, str] = {}
+        # A sign-in that answered ``requirements``: its restricted token and host (memory only).
+        self._requirements: Optional[Dict[str, Any]] = None
 
         raw = self._storage.get(self._storage_key)
         if raw:
@@ -442,24 +445,49 @@ class FoxLoginFrontend:
         return host
 
     def _host_for_identifier(self, identifier: str) -> str:
-        """Where an email address or username signs in: an identifier with
-        ``@`` is located as an email address; one without as a username when
-        the application's ``sign_in.username`` is on, else the entry host
+        """Where the value of a sign-in box signs in, read like Fox Login reads
+        it (:func:`foxlogin.validate.identifier_kind`): an email address, a
+        phone number (with the application's ``default_calling_code``), or a
+        username when the application takes usernames; else the entry host
         answers (``401 invalid_credentials``)."""
         if "@" in identifier:
             return self._host_for_email(identifier)
-        if _regions.username_sign_in(self._config_or_none()):
+        config = self._config_or_none()
+        kind, value = identifier_kind(identifier, _regions.calling_code(config))
+        if kind == "phone":
+            return self._host_for_phone(value)
+        if _regions.username_sign_in(config):
             return self._host_for_username(identifier)
         return self._entry_host()
 
+    def _host_for_field(self, field: str, value: str) -> str:
+        if field == "email":
+            return self._host_for_email(value)
+        if field == "phone":
+            return self._host_for_phone(value)
+        if field == "username":
+            return self._host_for_username(value)
+        return self._host_for_identifier(value)
+
+    def _remember_host(self, field: str, value: str, host: str) -> None:
+        """Keeps the host a sign-up went to for the value it used."""
+        if field == "identifier":
+            field, value = identifier_kind(value)
+        self._email_hosts[_regions.identifier_key(field, value)] = host
+
     def locate(
-        self, *, email: Optional[str] = None, phone: Optional[str] = None, username: Optional[str] = None
+        self,
+        *,
+        email: Optional[str] = None,
+        phone: Optional[str] = None,
+        username: Optional[str] = None,
+        identifier: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """The region of the user with this email address, phone number or
-        username (exactly one): ``{"region", "host"}``. Fox Login answers
-        without telling whether such a user exists. The sign-in methods call
-        it for you; ``username`` since SDK contract 0.11."""
-        field, value = _regions.exactly_one(email=email, phone=phone, username=username)
+        """The region of the user with this email address, phone number,
+        username or sign-in box value (exactly one): ``{"region", "host"}``.
+        Fox Login answers without telling whether such a user exists. The
+        sign-in methods call it for you; ``username`` since SDK contract 0.11."""
+        field, value = _regions.exactly_one(email=email, phone=phone, username=username, identifier=identifier)
         return self._post("/v1/client/locate", {field: value})
 
     def _session_host(self, session: Optional[_Stored]) -> str:
@@ -536,6 +564,7 @@ class FoxLoginFrontend:
         self._emit()
 
     def _clear(self) -> None:
+        self._requirements = None
         with self._lock:
             had = self._session is not None
             self._session = None
@@ -548,67 +577,120 @@ class FoxLoginFrontend:
     def sign_up(
         self,
         *,
-        email: str,
-        password: str,
         country: str,
+        password: Optional[str] = None,
+        email: Optional[str] = None,
+        phone: Optional[str] = None,
+        username: Optional[str] = None,
         name: Optional[str] = None,
         profile: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, str]:
-        """Always resolves to ``{"status": "verification_sent"}``, even when the
-        address already has an account. ``profile`` holds the values of the
-        application's user fields (see :meth:`get_app_config`).
+    ) -> Dict[str, Any]:
+        """Creates an account with an email address, a phone number and/or a
+        username (at least one; the kinds the application takes, see
+        ``identifiers`` of :meth:`get_app_config`). ``profile`` holds the
+        values of the application's user fields.
 
-        The request goes to the region of ``country``, where the user is
-        stored. A malformed email (``invalid_email``) or ``profile["phone"]``
-        (``invalid_field``) raises :class:`FoxLoginError` with status ``0``
-        before anything is sent; ``details["field"]`` names the field."""
-        _regions.check_sign_up_input(email, profile)
-        body: Dict[str, Any] = {"email": email, "password": password, "country": country}
-        if name is not None:
-            body["name"] = name
-        if profile is not None:
-            body["profile"] = profile
+        With an email or a phone a code goes to it (the email when both are
+        given): ``{"status": "verification_sent", "channel": "email" |
+        "phone"}``, also when the value already has an account; then
+        :meth:`verify_sign_up`. With a username only the account is made at
+        once and the sign-in outcome is returned (``signed_in``,
+        ``mfa_setup_required`` or ``requirements``).
+
+        The request goes to the region of ``country``. A malformed email
+        (``invalid_email``), phone (``invalid_phone``), username
+        (``invalid_username``) or ``profile["phone"]`` (``invalid_field``)
+        raises :class:`FoxLoginError` with status ``0`` before anything is
+        sent; ``details["field"]`` names it. Users do not choose labels: your
+        backend sets them (``FoxLoginServer.users.set_labels``)."""
+        body = _regions.sign_up_body(
+            email=email, phone=phone, username=username, password=password, country=country, name=name, profile=profile
+        )
         host = self._host_of(self.region_for_country(country))
-        try:
-            result = self._post("/v1/client/sign_up", body, host)
-        except FoxLoginError as exc:
-            retry_host = _regions.wrong_region_host(exc, self._host_overrides)
-            if retry_host is None:
-                raise
-            host = retry_host
-            result = self._post("/v1/client/sign_up", body, host)
-        self._email_hosts[_regions.email_key(email)] = host
+        result, host = self._post_following_region("/v1/client/sign_up", body, host)
+        for field in ("email", "phone", "username"):
+            if field in body:
+                self._remember_host(field, body[field], host)
+        if isinstance(result, dict) and (result.get("status") not in (None, "verification_sent") or "access_token" in result):
+            return self._outcome(result, host)
         return result if isinstance(result, dict) else {"status": "verification_sent"}
 
-    def _complete_sign_in(self, path: str, body: Dict[str, Any], host: Optional[str] = None) -> SignInResult:
-        host = host or self._entry_host()
-        result: Union[Session, MfaRequired] = self._post(path, body, host)
+    def _outcome(self, result: Any, host: str) -> SignInResult:
+        """What a sign-in answer means: a second factor to pass, requirements
+        to meet (kept with their restricted token; nobody is signed in), or a
+        session (stored)."""
         step = _regions.sign_in_step(result)
         if step:
             self._mfa_hosts[result["mfa_token"]] = host
             return _regions.mfa_step(step, result)
-        session: Session = result  # type: ignore[assignment]
+        user = result.get("user") if isinstance(result, dict) else None
+        region = user.get("region") if isinstance(user, dict) else None
+        pending = _regions.requirements_step(result)
+        if pending is not None:
+            self._hold(pending, self._host_of(region) if region else host)
+            return pending
+        session: Session = result
+        self._requirements = None
         # The session belongs to the user's region (a Google sign-up may be created elsewhere).
-        region = session["user"].get("region") if isinstance(session.get("user"), dict) else None
         self._save(session["user"], session, self._host_of(region) if region else host)
         return {"status": "signed_in", "user": session["user"]}
 
-    def verify_sign_up(self, *, email: str, code: str) -> SignInResult:
+    def _hold(self, pending: Dict[str, Any], host: str) -> None:
+        self._requirements = {"token": pending["requirements_token"], "host": host, "result": pending}
+
+    def _signed_in_user(self, answer: Any, host: str) -> User:
+        """For a step that finishes a sign-in and returns the user (second
+        factor, 2FA set-up): stores the session, or, when the answer is
+        ``requirements``, keeps it and raises ``403 requirements_pending``
+        (``details`` is the ``requirements`` answer)."""
+        pending = _regions.requirements_step(answer)
+        if pending is not None:
+            self._hold(pending, host)
+            raise _regions.requirements_error(pending)
+        self._requirements = None
+        self._save(answer["user"], answer, host)
+        return answer["user"]
+
+    def _complete_sign_in(self, path: str, body: Dict[str, Any], host: Optional[str] = None) -> SignInResult:
+        host = host or self._entry_host()
+        result: Union[Session, MfaRequired] = self._post(path, body, host)
+        return self._outcome(result, host)
+
+    def verify_sign_up(
+        self,
+        *,
+        code: str,
+        email: Optional[str] = None,
+        phone: Optional[str] = None,
+        identifier: Optional[str] = None,
+    ) -> SignInResult:
+        """Finishes :meth:`sign_up` with the code sent to the email address or
+        phone number (exactly one of ``email``, ``phone``, ``identifier``)."""
+        field, value = _regions.identifier_field(email=email, phone=phone, identifier=identifier)
         return self._complete_sign_in(
-            "/v1/client/sign_up/verify", {"email": email, "code": code}, self._host_for_email(email)
+            "/v1/client/sign_up/verify", {field: value, "code": code}, self._host_for_field(field, value)
         )
+
+    def sign_up_as_guest(self, *, country: str) -> SignInResult:
+        """A guest account: nothing but a country; the user gets a random
+        username (``guest-…``) and can add an email or phone later. Needs
+        guests on for the application (``403 guest_disabled`` otherwise)."""
+        host = self._host_of(self.region_for_country(country))
+        result, host = self._post_following_region("/v1/client/sign_up/guest", {"country": country}, host)
+        return self._outcome(result, host)
 
     def sign_in(
         self, *, password: str, email: Optional[str] = None, identifier: Optional[str] = None
     ) -> SignInResult:
         """Signs in at the region that holds the account (asked once per
-        address or username with ``/v1/client/locate``).
+        value with ``/v1/client/locate``).
 
         Pass ``email`` (sent as ``email``), or ``identifier`` (sent as
-        ``identifier``): the email address, or the username where the
-        application's ``sign_in.username`` is on (SDK contract 0.11). A wrong
-        or unknown username answers like a wrong password
-        (``401 invalid_credentials``)."""
+        ``identifier``): what the user typed in the sign-in box, an email
+        address, a phone number or a username (see
+        :func:`foxlogin.validate.identifier_kind`). A wrong or unknown value
+        answers like a wrong password (``401 invalid_credentials``). The
+        answer may be ``requirements`` (see :meth:`complete_requirements`)."""
         field, value = _regions.exactly_one(email=email, identifier=identifier)
         host = self._host_for_email(value) if field == "email" else self._host_for_identifier(value)
         return self._complete_sign_in("/v1/client/sign_in", {field: value, "password": password}, host)
@@ -623,35 +705,102 @@ class FoxLoginFrontend:
             body["factor"] = factor
         session: Session = self._post("/v1/client/sign_in/mfa", body, host)
         self._mfa_hosts.pop(mfa_token, None)
-        self._save(session["user"], session, host)
-        return session["user"]
+        return self._signed_in_user(session, host)
 
-    def send_sign_in_code(self, *, email: str) -> Dict[str, str]:
-        """Emails a sign-in code. Always resolves to ``{"status": "code_sent"}``."""
-        return self._post("/v1/client/sign_in/email_code", {"email": email}, self._host_for_email(email))
+    def send_sign_in_code(self, *, email: Optional[str] = None, identifier: Optional[str] = None) -> Dict[str, str]:
+        """Sends a sign-in code: with ``email`` by email (as before); with
+        ``identifier`` (a sign-in box value) by email or SMS, by its kind.
+        Always resolves to ``{"status": "code_sent"}``."""
+        field, value = _regions.exactly_one(email=email, identifier=identifier)
+        if field == "email":
+            return self._post("/v1/client/sign_in/email_code", {"email": value}, self._host_for_email(value))
+        return self._post("/v1/client/sign_in/code", {"identifier": value}, self._host_for_identifier(value))
 
-    def sign_in_with_code(self, *, email: str, code: str) -> SignInResult:
-        """Signs in with the emailed code (passwordless)."""
+    def sign_in_with_code(
+        self, *, code: str, email: Optional[str] = None, identifier: Optional[str] = None
+    ) -> SignInResult:
+        """Signs in with the code :meth:`send_sign_in_code` sent (passwordless)."""
+        field, value = _regions.exactly_one(email=email, identifier=identifier)
+        if field == "email":
+            return self._complete_sign_in(
+                "/v1/client/sign_in/email_code/verify", {"email": value, "code": code}, self._host_for_email(value)
+            )
+        return self.verify_sign_in_code(identifier=value, code=code)
+
+    def verify_sign_in_code(self, *, identifier: str, code: str) -> SignInResult:
+        """Signs in with the code sent to ``identifier`` (``POST
+        /v1/client/sign_in/code/verify``)."""
         return self._complete_sign_in(
-            "/v1/client/sign_in/email_code/verify", {"email": email, "code": code}, self._host_for_email(email)
+            "/v1/client/sign_in/code/verify",
+            {"identifier": identifier, "code": code},
+            self._host_for_identifier(identifier),
         )
 
-    def start_password_reset(self, *, email: str, redirect_url: Optional[str] = None) -> Dict[str, str]:
-        """Emails a password reset code, or a link when the application uses
-        reset links (``redirect_url``: the page of yours the link opens, one
-        of the application's redirect URLs). Always resolves to
-        ``{"status": "code_sent"}`` or ``{"status": "link_sent"}``."""
-        body = _flows.without_none({"email": email, "redirect_url": redirect_url or None})
-        return self._post("/v1/client/password_reset", body, self._host_for_email(email))
+    def start_password_reset(
+        self, *, email: Optional[str] = None, identifier: Optional[str] = None, redirect_url: Optional[str] = None
+    ) -> Dict[str, str]:
+        """Sends a password reset code: by email (or a link when the
+        application uses reset links; ``redirect_url``: the page of yours the
+        link opens, one of the application's redirect URLs), or by SMS when
+        ``identifier`` is a phone number. Always resolves to ``{"status":
+        "code_sent"}`` or ``{"status": "link_sent"}``."""
+        field, value = _regions.exactly_one(email=email, identifier=identifier)
+        body = _flows.without_none({field: value, "redirect_url": redirect_url or None})
+        return self._post("/v1/client/password_reset", body, self._host_for_field(field, value))
 
-    def confirm_password_reset(self, *, email: str, code: str, password: str) -> SignInResult:
-        """Sets the new password with the emailed code, ends all other
-        sessions and signs in."""
+    def confirm_password_reset(
+        self, *, code: str, password: str, email: Optional[str] = None, identifier: Optional[str] = None
+    ) -> SignInResult:
+        """Sets the new password with the code, ends all other sessions and
+        signs in."""
+        field, value = _regions.exactly_one(email=email, identifier=identifier)
         return self._complete_sign_in(
             "/v1/client/password_reset/confirm",
-            {"email": email, "code": code, "password": password},
-            self._host_for_email(email),
+            {field: value, "code": code, "password": password},
+            self._host_for_field(field, value),
         )
+
+    # -- requirements ------------------------------------------------------
+
+    @property
+    def requirements_token(self) -> Optional[str]:
+        """The restricted token of a sign-in that answered ``requirements``,
+        or ``None``. It works only for the profile, adding and verifying
+        identifiers and :meth:`complete_requirements`; it is never a session."""
+        pending = self._requirements
+        return pending["token"] if pending else None
+
+    @property
+    def pending_requirements(self) -> Optional[Dict[str, Any]]:
+        """The last ``requirements`` answer still waiting, or ``None``."""
+        pending = self._requirements
+        return pending["result"] if pending else None
+
+    def _restricted(self, method: str, path: str, body: Any = None) -> Any:
+        """A call with the requirements token, at the host that issued it."""
+        pending = self._requirements
+        if pending is None:
+            raise FoxLoginError(status=401, code="signed_out", message="Sign in first.")
+        return self._send(method, path, pending["host"], {"Authorization": f"Bearer {pending['token']}"}, body)
+
+    def _authed_or_restricted(self, method: str, path: str, body: Any = None) -> Any:
+        """A call for the signed-in user, or with the requirements token while
+        a sign-in waits for requirements."""
+        token = self.get_token()
+        if token:
+            return self._at_account_host(method, path, body, token)
+        return self._restricted(method, path, body)
+
+    def complete_requirements(self) -> SignInResult:
+        """After the user filled in what a ``requirements`` answer asked:
+        checks again (``POST /v1/client/requirements/complete``). Nothing owed
+        any more: signs in (``signed_in``); still owed: ``requirements`` again
+        or ``403 requirements_pending`` (``details["requirements"]``)."""
+        pending = self._requirements
+        if pending is None:
+            raise FoxLoginError(status=0, code="no_requirements", message="No sign-in is waiting for requirements.")
+        result = self._restricted("POST", "/v1/client/requirements/complete")
+        return self._outcome(result, pending["host"])
 
     def get_app_config(self) -> AppConfig:
         """The application's public configuration: name, region, which sign-in
@@ -738,6 +887,13 @@ class FoxLoginFrontend:
                 self._clear()
                 return None
             raise
+        pending = _regions.requirements_step(pair)
+        if pending is not None:
+            # The account owes something now: the session is no longer a full one.
+            host = self._session_host(session)
+            self._clear()
+            self._hold(pending, host)
+            return None
         self._save(session.user, pair)
         return pair["access_token"]
 
@@ -765,6 +921,9 @@ class FoxLoginFrontend:
     def _profile_request(self, method: str, body: Any) -> User:
         token = self.get_token()
         if not token:
+            if self._requirements is not None:
+                # A sign-in waiting for requirements fills in what it owes.
+                return self._restricted(method, "/v1/client/profile", body)
             raise FoxLoginError(status=401, code="signed_out", message="Sign in first.")
         user: User = self._at_account_host(method, "/v1/client/profile", body, token)
         self._update_stored_user(user)
@@ -803,43 +962,85 @@ class FoxLoginFrontend:
                 raise
             return self._post(path, body, retry_host), retry_host
 
-    def start_sign_up(self, *, email: str, country: str) -> Dict[str, str]:
-        """Sign-up in steps, step 1: emails a code to the address. Always
-        resolves to ``{"status": "verification_sent"}``. Sent to the region of
-        ``country``. A malformed email raises ``invalid_email`` (status ``0``)
-        before anything is sent."""
-        _regions.check_sign_up_input(email, None)
+    def start_sign_up(
+        self,
+        *,
+        country: str,
+        email: Optional[str] = None,
+        phone: Optional[str] = None,
+        identifier: Optional[str] = None,
+    ) -> Dict[str, str]:
+        """Sign-up in steps, step 1: sends a code to the email address or
+        phone number (exactly one of ``email``, ``phone``, ``identifier``).
+        Always resolves to ``{"status": "verification_sent"}`` (with
+        ``channel`` from newer servers). Sent to the region of ``country``. A
+        malformed email or phone raises ``invalid_email`` / ``invalid_phone``
+        (status ``0``) before anything is sent."""
+        field, value = _regions.identifier_field(email=email, phone=phone, identifier=identifier)
+        _regions.check_sign_up_input(email, None, phone)
         first = self._host_of(self.region_for_country(country))
-        _result, host = self._post_following_region(
-            "/v1/client/sign_up/start", {"email": email, "country": country}, first
-        )
-        self._email_hosts[_regions.email_key(email)] = host
-        return {"status": "verification_sent"}
+        result, host = self._post_following_region("/v1/client/sign_up/start", {field: value, "country": country}, first)
+        self._remember_host(field, value, host)
+        return result if isinstance(result, dict) and result.get("status") else {"status": "verification_sent"}
 
-    def check_sign_up_code(self, *, email: str, code: str) -> Dict[str, str]:
-        """Sign-up in steps, step 2: is the emailed code right?
+    def check_sign_up_code(
+        self,
+        *,
+        code: str,
+        email: Optional[str] = None,
+        phone: Optional[str] = None,
+        identifier: Optional[str] = None,
+    ) -> Dict[str, str]:
+        """Sign-up in steps, step 2: is the code right?
         ``{"status": "code_valid"}``; the code stays usable for
         :meth:`complete_sign_up`."""
-        return self._post(
-            "/v1/client/sign_up/code", {"email": email, "code": code}, self._host_for_email(email)
-        )
+        field, value = _regions.identifier_field(email=email, phone=phone, identifier=identifier)
+        return self._post("/v1/client/sign_up/code", {field: value, "code": code}, self._host_for_field(field, value))
 
     def complete_sign_up(
         self,
         *,
-        email: str,
-        code: str,
-        password: str,
+        code: Optional[str] = None,
+        password: Optional[str] = None,
+        email: Optional[str] = None,
+        phone: Optional[str] = None,
+        identifier: Optional[str] = None,
+        username: Optional[str] = None,
         name: Optional[str] = None,
         profile: Optional[Dict[str, Any]] = None,
+        country: Optional[str] = None,
     ) -> SignInResult:
         """Sign-up in steps, step 3: creates the account with the code, the
-        password and the profile, and signs in."""
+        password and the profile, and signs in. A username-only sign-up has
+        no code: give ``username`` and ``country`` (and no ``email``,
+        ``phone`` or ``identifier``)."""
         _regions.check_profile_phone(profile)
+        if email is None and phone is None and identifier is None:
+            if username is None or country is None:
+                raise FoxLoginError(
+                    status=0,
+                    code="missing_identifier",
+                    message="Give the email or phone the code went to, or a username and a country.",
+                    details={},
+                )
+            _regions.check_sign_up_input(None, None, None, username)
+            field, value = "username", username.strip()
+            host = self._host_of(self.region_for_country(country))
+        else:
+            field, value = _regions.identifier_field(email=email, phone=phone, identifier=identifier)
+            host = self._host_for_field(field, value)
         body = _flows.without_none(
-            {"email": email, "code": code, "password": password, "name": name, "profile": profile}
+            {
+                field: value,
+                "code": code,
+                "password": password,
+                "username": value if field == "username" else username,
+                "name": name,
+                "profile": profile,
+                "country": country,
+            }
         )
-        return self._complete_sign_in("/v1/client/sign_up/complete", body, self._host_for_email(email))
+        return self._complete_sign_in("/v1/client/sign_up/complete", body, host)
 
     def check_password_reset_link(self, *, token: str) -> Dict[str, str]:
         """Is the token of a password reset link still usable?

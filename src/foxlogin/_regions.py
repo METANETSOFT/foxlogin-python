@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from .errors import FoxLoginError
-from .validate import is_valid_email, normalize_phone
+from .validate import is_valid_email, is_valid_username, normalize_phone
 
 # Errors from /v1/client/locate that must reach the caller; any other failure
 # falls back to the entry host (older, single-region servers).
@@ -81,9 +81,31 @@ def exactly_one(**values: Optional[str]) -> Tuple[str, str]:
 
 def username_sign_in(config: Optional[Mapping[str, Any]]) -> bool:
     """Whether the application lets users sign in with their username
-    (``sign_in.username`` of the app info, SDK contract 0.11)."""
+    (``sign_in.username`` of the app info, SDK contract 0.11; or the
+    ``identifiers.username`` mode is not ``off``)."""
     sign_in = (config or {}).get("sign_in")
-    return isinstance(sign_in, Mapping) and sign_in.get("username") is True
+    if isinstance(sign_in, Mapping) and sign_in.get("username") is True:
+        return True
+    ids = (config or {}).get("identifiers")
+    return isinstance(ids, Mapping) and ids.get("username") in ("optional", "required", "on")
+
+
+def calling_code(config: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """The application's ``identifiers.default_calling_code`` (digits), or ``None``."""
+    ids = (config or {}).get("identifiers")
+    code = ids.get("default_calling_code") if isinstance(ids, Mapping) else None
+    return code if isinstance(code, str) and code else None
+
+
+def identifier_field(
+    *, email: Optional[str] = None, phone: Optional[str] = None, identifier: Optional[str] = None
+) -> Tuple[str, str]:
+    """The one of ``email`` / ``phone`` / ``identifier`` given, as
+    ``(field, value)``; a phone is normalised when it can be."""
+    field, value = exactly_one(email=email, phone=phone, identifier=identifier)
+    if field == "phone":
+        value = normalize_phone(value) or value.strip()
+    return field, value
 
 
 def invalid_phone() -> FoxLoginError:
@@ -102,13 +124,77 @@ def check_profile_phone(profile: Optional[Mapping[str, Any]]) -> None:
         raise invalid_phone()
 
 
-def check_sign_up_input(email: str, profile: Optional[Mapping[str, Any]]) -> None:
-    """Rejects a malformed email or phone before anything is sent."""
-    if not is_valid_email(email):
+def check_sign_up_input(
+    email: Optional[str],
+    profile: Optional[Mapping[str, Any]],
+    phone: Optional[str] = None,
+    username: Optional[str] = None,
+) -> None:
+    """Rejects a malformed email, phone or username before anything is sent."""
+    if email is not None and not is_valid_email(email):
         raise FoxLoginError(
             status=0, code="invalid_email", message="Enter a valid email address.", details={"field": "email"}
         )
+    if phone is not None and normalize_phone(phone) is None:
+        raise FoxLoginError(
+            status=0,
+            code="invalid_phone",
+            message="Enter the phone number with its country code, such as +905321234567.",
+            details={"field": "phone"},
+        )
+    if username is not None and not is_valid_username(username):
+        raise FoxLoginError(
+            status=0,
+            code="invalid_username",
+            message="A username is 3 to 32 characters: letters, digits, _ . and -.",
+            details={"field": "username"},
+        )
     check_profile_phone(profile)
+
+
+def sign_up_body(
+    *,
+    email: Optional[str],
+    phone: Optional[str],
+    username: Optional[str],
+    password: Optional[str],
+    country: str,
+    name: Optional[str],
+    profile: Optional[Mapping[str, Any]],
+) -> Dict[str, Any]:
+    """The body of ``POST /v1/client/sign_up`` (checked first). At least one of
+    ``email``, ``phone`` and ``username``, else ``missing_identifier`` (status ``0``)."""
+    if email is None and phone is None and username is None:
+        raise FoxLoginError(
+            status=0,
+            code="missing_identifier",
+            message="Give an email address, a phone number or a username.",
+            details={},
+        )
+    check_sign_up_input(email, profile, phone, username)
+    body: Dict[str, Any] = {"country": country}
+    if email is not None:
+        body["email"] = email
+    if phone is not None:
+        body["phone"] = normalize_phone(phone)
+    if username is not None:
+        body["username"] = username.strip()
+    if password is not None:
+        body["password"] = password
+    if name is not None:
+        body["name"] = name
+    if profile is not None:
+        body["profile"] = dict(profile)
+    return body
+
+
+def identifier_key(field: str, value: str) -> str:
+    """Cache key of a located value (``email`` / ``phone`` / ``username``)."""
+    if field == "phone":
+        return phone_key(value)
+    if field == "username":
+        return username_key(value)
+    return email_key(value)
 
 
 def sign_in_step(result: Any) -> Optional[str]:
@@ -116,6 +202,39 @@ def sign_in_step(result: Any) -> Optional[str]:
     asks for a second factor instead of returning a session, else ``None``."""
     status = result.get("status") if isinstance(result, dict) else None
     return status if status in ("mfa_required", "mfa_setup_required") else None
+
+
+def requirements_step(result: Any) -> Optional[Dict[str, Any]]:
+    """The SDK's answer for ``{"status": "requirements", ...}``, else ``None``.
+    The restricted token is ``requirements_token`` (the access token of older
+    answers that lack it)."""
+    if not isinstance(result, dict) or result.get("status") != "requirements":
+        return None
+    token = result.get("requirements_token") or result.get("access_token")
+    details = result.get("details") if isinstance(result.get("details"), dict) else {}
+    return {
+        "status": "requirements",
+        "requirements": [r for r in result.get("requirements") or [] if isinstance(r, str)],
+        "details": {
+            "fields": list(details.get("fields") or []),
+            "identifiers": list(details.get("identifiers") or []),
+            "verify": list(details.get("verify") or []),
+        },
+        "requirements_token": token,
+        "expires_in": result.get("expires_in") if isinstance(result.get("expires_in"), int) else 0,
+    }
+
+
+def requirements_error(pending: Mapping[str, Any]) -> FoxLoginError:
+    """``403 requirements_pending`` for a step that returns a user, when the
+    sign-in it finished still owes requirements. ``details`` carries the
+    ``requirements`` answer (with ``requirements_token``)."""
+    return FoxLoginError(
+        status=403,
+        code="requirements_pending",
+        message="This sign-in still has requirements to meet.",
+        details=dict(pending),
+    )
 
 
 def mfa_step(step: str, result: Mapping[str, Any]) -> Dict[str, Any]:

@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from ._flows import google_start_url as google_sign_in_url  # noqa: F401 - kept for older imports
-from .frontend import hosted, invitations, magic_link, mfa, passkeys, sms, social
+from .frontend import hosted, identifiers, invitations, magic_link, mfa, passkeys, sms, social
 from .frontend._core import (  # noqa: F401 - re-exported for older imports
     AuthState,
     FoxLoginFrontend,
@@ -24,6 +24,8 @@ from .frontend._core import (  # noqa: F401 - re-exported for older imports
 )
 from .types import (
     GoogleRedirectResult,
+    IdentifierChange,
+    IdentifierList,
     InvitationInfo,
     Passkey,
     PasskeyChallenge,
@@ -296,3 +298,49 @@ class FoxLogin(FoxLoginFrontend):
         """Accepts an invitation: creates the account (email already verified)
         and signs in."""
         return invitations.accept_invitation(self, token=token, password=password, name=name, profile=profile)
+
+    # -- identifiers -------------------------------------------------------
+
+    def list_identifiers(self) -> IdentifierList:
+        """The user's identifiers, strong factors and ``frozen``."""
+        return identifiers.list_identifiers(self)
+
+    def start_identifier_change(self, *, action: str, kind: str, identifier_id: Optional[str] = None, value: Optional[str] = None) -> IdentifierChange:
+        """Starts adding, changing or deleting an identifier (see :mod:`foxlogin.frontend.identifiers`)."""
+        return identifiers.start_identifier_change(self, action=action, kind=kind, identifier_id=identifier_id, value=value)
+
+    def submit_identifier_change_old_code(self, *, change_id: str, code: str) -> IdentifierChange:
+        """The ``old_code`` step of a change."""
+        return identifiers.submit_identifier_change_old_code(self, change_id=change_id, code=code)
+
+    def start_identifier_change_passkey(self, *, change_id: str) -> PasskeyChallenge:
+        """Passkey request options for the ``factor`` step of a change."""
+        return identifiers.start_identifier_change_passkey(self, change_id=change_id)
+
+    def submit_identifier_change_factor(self, *, change_id: str, totp: Optional[str] = None, recovery_code: Optional[str] = None, passkey_token: Optional[str] = None, credential: Optional[Dict[str, Any]] = None) -> IdentifierChange:
+        """The ``factor`` step of a change: TOTP, a recovery code or a passkey."""
+        return identifiers.submit_identifier_change_factor(self, change_id=change_id, totp=totp, recovery_code=recovery_code, passkey_token=passkey_token, credential=credential)
+
+    def confirm_identifier_change(self, *, change_id: str, code: Optional[str] = None) -> Dict[str, Any]:
+        """Applies a change (``new_code`` when needed); returns ``{"user", "identifiers"}``."""
+        return identifiers.confirm_identifier_change(self, change_id=change_id, code=code)
+
+    def resend_identifier_change_code(self, *, change_id: str) -> Dict[str, Any]:
+        """Sends the code of the current step again."""
+        return identifiers.resend_identifier_change_code(self, change_id=change_id)
+
+    def cancel_identifier_change(self, *, change_id: str) -> None:
+        """Drops a change that was not confirmed."""
+        return identifiers.cancel_identifier_change(self, change_id=change_id)
+
+    def make_identifier_primary(self, *, identifier_id: str) -> Dict[str, Any]:
+        """Makes a verified extra value the primary one of its kind."""
+        return identifiers.make_identifier_primary(self, identifier_id=identifier_id)
+
+    def dispute_identifier_change(self, *, token: str, region: Optional[str] = None) -> Dict[str, Any]:
+        """From the notice link: freezes identifier changes (no sign-in needed)."""
+        return identifiers.dispute_identifier_change(self, token=token, region=region)
+
+    def restore_identifier_dispute(self, *, dispute_id: str, totp: Optional[str] = None, recovery_code: Optional[str] = None, passkey_token: Optional[str] = None, credential: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Restores the old value with a strong factor and unfreezes the account."""
+        return identifiers.restore_identifier_dispute(self, dispute_id=dispute_id, totp=totp, recovery_code=recovery_code, passkey_token=passkey_token, credential=credential)

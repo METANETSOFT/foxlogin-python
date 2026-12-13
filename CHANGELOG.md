@@ -2,6 +2,71 @@
 
 ## Unreleased
 
+### Flexible sign-in identifiers
+
+Accounts sign in with an email address, a phone number (E.164) or a username; email may be
+absent.
+
+#### Breaking changes
+
+- `User["email"]` is `Optional[str]`: `None` for phone-only, username-only and guest accounts.
+  Code that assumed a string must handle `None`.
+- A sign-in may answer `{"status": "requirements", ...}` (`SignInResult` includes
+  `RequirementsResult`). It is **not** a session: `fox.user` stays `None`, nothing is stored,
+  and `on_change` is not called until `complete_requirements()` signs in.
+- `verify_mfa`, `finish_passkey_mfa` and `enable_totp` / `enable_sms_mfa` with `mfa_token`
+  raise `FoxLoginError` `requirements_pending` (403) when the sign-in they finish still owes
+  requirements (the `requirements` answer is in `details`).
+- A token refresh that comes back restricted signs the user out locally and keeps the
+  requirements (`fox.requirements_token`).
+- `verify_token` refuses a token with a non-empty `req` claim: `403 requirements_pending`.
+- `FoxLoginServer.users.create`: `email` is optional (give at least one of `email`, `phone`,
+  `username`); `password` is no longer sent when `None`.
+- `sign_up`, `start_sign_up`, `complete_sign_up`, `verify_sign_up`, `check_sign_up_code`,
+  `start_password_reset`, `confirm_password_reset`, `send_sign_in_code`, `sign_in_with_code`:
+  every argument is keyword-only and `email` is optional (one of `email` / `phone` /
+  `identifier`); `sign_up` returns the sign-in outcome for a username-only sign-up.
+- App info no longer has `label_groups`, and users cannot send labels at sign-up
+  (`400 labels_not_allowed`); set them from your backend with `users.set_labels`.
+
+#### Added
+
+- `User`: `phone`, `phone_verified`, `username`, `identifiers` (`Identifier`: `id`, `kind`,
+  `value`, `verified`, `verified_at`, `primary`, `source`, `state`), `frozen`,
+  `identifier_change`. `SessionClaims`: `phone_number`, `phone_number_verified`,
+  `preferred_username`, `req`. `AppConfig["identifiers"]` (`AppIdentifiers`).
+  `CustomField["off_since"]`; `email` is a user field key; `on` reads as `optional`.
+- Sign-up with `email`, `phone` and/or `username` (`202 verification_sent` with `channel`, or
+  signed in at once for a username), `sign_up_as_guest(country=)` (`POST
+  /v1/client/sign_up/guest`), steps flow with `phone` / `identifier` and a username-only
+  `complete_sign_up(username=, country=)`.
+- `sign_in(identifier=)` reads the box like the server (`foxlogin.identifier_kind`, with the
+  application's `default_calling_code`) and locates a phone number too.
+  `send_sign_in_code(identifier=)` / `verify_sign_in_code` (`POST /v1/client/sign_in/code`,
+  `/code/verify`); `start_password_reset(identifier=)` / `confirm_password_reset(identifier=)`;
+  `locate(identifier=)`.
+- Requirements: `complete_requirements()` (`POST /v1/client/requirements/complete`),
+  `requirements_token`, `pending_requirements`; `get_profile` / `update_profile` use the
+  requirements token while a sign-in waits.
+- `foxlogin.frontend.identifiers` (and the same methods on `FoxLogin` / `AsyncFoxLogin`):
+  `list_identifiers`, `start_identifier_change`, `submit_identifier_change_old_code`,
+  `start_identifier_change_passkey`, `submit_identifier_change_factor`,
+  `confirm_identifier_change`, `resend_identifier_change_code`, `cancel_identifier_change`,
+  `make_identifier_primary`, `dispute_identifier_change`, `restore_identifier_dispute`.
+- Server: `users.list` (filters incl. `email_verified=False`, `phone_verified=False`),
+  `users.update`, `users.set_labels`, `users.list_identifiers` / `add_identifier` /
+  `update_identifier` / `delete_identifier` / `unfreeze` (`202 approval_requested` passes
+  through), `links.verify(token, expect_email=, expect_user_id=)` (`POST /v1/links/verify`).
+- Error code constants in `foxlogin.errors`: `strong_factor_required`, `link_stale`,
+  `requirements_pending`, `identifier_taken`, `identifier_change_required`, `last_identifier`,
+  `required_identifier`, `identifiers_frozen`, `labels_not_allowed`, `guest_disabled`,
+  `missing_identifier`, `plan_limit`, `custom_field_not_deletable`, `invalid_phone`,
+  `invalid_username`.
+- README recipe "Let users choose a label".
+
+### Earlier unreleased changes
+
+
 - **Frontend and server entry points.** `foxlogin.frontend` (`FoxLoginFrontend`,
   `AsyncFoxLoginFrontend`: the core client) and `foxlogin.server` (`FoxLoginServer`, with
   `FoxLoginAdmin` kept as the same class; `verify_token`, `require_fresh_auth`). Features are

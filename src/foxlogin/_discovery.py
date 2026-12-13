@@ -124,6 +124,9 @@ BUILTIN_OPERATIONS: Dict[str, Tuple[str, str, str]] = {
     "users.batch": ("POST", "/v1/applications/{app_id}/users/batch", "management"),
     "users.create": ("POST", "/v1/applications/{app_id}/users", "management"),
     "users.get": ("GET", "/v1/applications/{app_id}/users/{user_id}", "management"),
+    "users.labels.set": ("PUT", "/v1/applications/{app_id}/users/{user_id}/labels", "management"),
+    "users.list": ("GET", "/v1/applications/{app_id}/users", "management"),
+    "users.update": ("PATCH", "/v1/applications/{app_id}/users/{user_id}", "management"),
     "users.passkeys.delete": ("DELETE", "/v1/applications/{app_id}/users/{user_id}/passkeys/{passkey_id}", "management"),
     "users.passkeys.list": ("GET", "/v1/applications/{app_id}/users/{user_id}/passkeys", "management"),}
 

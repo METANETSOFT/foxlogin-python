@@ -29,9 +29,17 @@ if TYPE_CHECKING:
         async_memory_storage,
         memory_storage,
     )
-    from .validate import is_valid_email, is_valid_phone, is_valid_username, normalize_phone
+    from .validate import identifier_kind, is_valid_email, is_valid_phone, is_valid_username, normalize_phone
     from .types import (
         AppConfig,
+        AppIdentifiers,
+        ApprovalRequested,
+        Identifier,
+        IdentifierChange,
+        IdentifierList,
+        LinkVerification,
+        RequirementsResult,
+        SignUpStarted,
         Application,
         ClaimLink,
         CustomField,
@@ -88,10 +96,19 @@ _LAZY = {
     "is_valid_phone": "validate",
     "is_valid_username": "validate",
     "normalize_phone": "validate",
+    "identifier_kind": "validate",
     "DiscoveryDocument": "_discovery",
 }
 _LAZY.update({name: "types" for name in (
     "AppConfig",
+    "AppIdentifiers",
+    "ApprovalRequested",
+    "Identifier",
+    "IdentifierChange",
+    "IdentifierList",
+    "LinkVerification",
+    "RequirementsResult",
+    "SignUpStarted",
     "Application",
     "ClaimLink",
     "CustomField",
@@ -176,6 +193,15 @@ __all__ = [
     "is_valid_phone",
     "is_valid_username",
     "normalize_phone",
+    "identifier_kind",
+    "AppIdentifiers",
+    "ApprovalRequested",
+    "Identifier",
+    "IdentifierChange",
+    "IdentifierList",
+    "LinkVerification",
+    "RequirementsResult",
+    "SignUpStarted",
 ]
 
 

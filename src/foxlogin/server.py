@@ -31,7 +31,19 @@ from . import _discovery
 from ._flows import without_none
 from ._http import request_sync
 from .errors import FoxLoginError
-from .types import Application, ClaimLink, Labels, Passkey, Provider, SessionClaims, TokenVerification, User, UserBatch, UserInvitation
+from .types import (
+    Application,
+    ClaimLink,
+    Labels,
+    LinkVerification,
+    Passkey,
+    Provider,
+    SessionClaims,
+    TokenVerification,
+    User,
+    UserBatch,
+    UserInvitation,
+)
 
 # The built-in issuer; the discovery document's ``issuer`` is used when it can be read.
 ISSUER = "https://api.foxlogin.app"
@@ -314,6 +326,11 @@ def verify_token(
 
     Pass ``keys`` (a JWKS document or a mapping of kid to key) to verify
     offline in tests instead of fetching ``jwks_url``.
+
+    A token with a non-empty ``req`` claim belongs to a sign-in that still
+    owes requirements (data, a verification, 2FA set-up): it is refused with
+    ``403 requirements_pending`` (``details["requirements"]``), never treated
+    as a signed-in user.
     """
     try:
         if not isinstance(token, str):
@@ -376,6 +393,16 @@ def verify_token(
             status=401,
             code="wrong_application",
             message="The token belongs to another application.",
+        )
+
+    req = claims.get("req")
+    if req:
+        # A restricted token of a sign-in that still owes requirements: never a signed-in user.
+        raise FoxLoginError(
+            status=403,
+            code="requirements_pending",
+            message="This sign-in still has requirements to meet; the token only works for meeting them.",
+            details={"requirements": [r for r in req if isinstance(r, str)] if isinstance(req, list) else [str(req)]},
         )
 
     return claims  # type: ignore[return-value]
@@ -464,6 +491,10 @@ class _Applications:
         return self._admin._call("GET", f"/applications/{quote(app_id, safe='')}")
 
 
+def _user(app_id: str, user_id: str) -> str:
+    return f"{_app(app_id)}/users/{quote(user_id, safe='')}"
+
+
 class _Users:
     def __init__(self, admin: "FoxLoginServer") -> None:
         self._admin = admin
@@ -472,27 +503,105 @@ class _Users:
         self,
         app_id: str,
         *,
-        email: str,
         country: str,
+        email: Optional[str] = None,
+        phone: Optional[str] = None,
+        username: Optional[str] = None,
         name: Optional[str] = None,
         labels: Optional[Labels] = None,
         password: Optional[str] = None,
         email_verified: bool = False,
+        phone_verified: bool = False,
+        profile: Optional[Dict[str, Any]] = None,
     ) -> User:
-        body = {
-            "email": email,
-            "country": country,
-            "name": name,
-            "labels": labels or {},
-            "password": password,
-            "email_verified": email_verified,
-        }
+        """Creates a user with at least one of ``email``, ``phone`` (E.164)
+        and ``username`` (the kinds the application uses).
+        ``email_verified`` / ``phone_verified``: you proved the value
+        yourself. ``409 email_exists`` / ``409 identifier_taken`` carry the
+        holder's id in ``details["user_id"]``."""
+        body = without_none(
+            {
+                "email": email,
+                "phone": phone,
+                "username": username,
+                "country": country,
+                "name": name,
+                "labels": labels or {},
+                "password": password,
+                "email_verified": email_verified,
+                "phone_verified": phone_verified if phone is not None or phone_verified else None,
+                "profile": profile,
+            }
+        )
+        if "name" not in body:
+            body["name"] = None
         return self._admin._call("POST", f"/applications/{quote(app_id, safe='')}/users", body)
 
     def get(self, app_id: str, user_id: str) -> User:
+        """The user, with ``email`` / ``phone`` / ``username`` (each ``None``
+        when absent), ``email_verified``, ``phone_verified``, ``identifiers``,
+        ``frozen`` and a pending ``identifier_change``."""
         return self._admin._call(
             "GET", f"/applications/{quote(app_id, safe='')}/users/{quote(user_id, safe='')}"
         )
+
+    def list(
+        self,
+        app_id: str,
+        *,
+        q: Optional[str] = None,
+        email: Optional[str] = None,
+        status: Optional[str] = None,
+        label: Optional[str] = None,
+        region: Optional[str] = None,
+        country: Optional[str] = None,
+        mfa: Optional[str] = None,
+        email_verified: Optional[bool] = None,
+        phone_verified: Optional[bool] = None,
+        active_since: Optional[str] = None,
+        created_since: Optional[str] = None,
+        sort: Optional[str] = None,
+        count: Optional[bool] = None,
+        limit: Optional[int] = None,
+        cursor: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Users of the application from every region, newest first:
+        ``{"data", "next_cursor", "has_more", "partial", ...}``.
+        ``email_verified=False`` / ``phone_verified=False`` list users whose
+        email / phone is not verified."""
+        params = without_none(
+            {
+                "q": q,
+                "email": email,
+                "status": status,
+                "label": label,
+                "region": region,
+                "country": country,
+                "mfa": mfa,
+                "email_verified": email_verified,
+                "phone_verified": phone_verified,
+                "active_since": active_since,
+                "created_since": created_since,
+                "sort": sort,
+                "count": count,
+                "limit": limit,
+                "cursor": cursor,
+            }
+        )
+        query = urlencode({k: ("true" if v is True else "false" if v is False else v) for k, v in params.items()})
+        return self._admin._call("GET", f"{_app(app_id)}/users{'?' + query if query else ''}")
+
+    def update(self, app_id: str, user_id: str, **fields: Any) -> User:
+        """Changes a user's ``name``, ``profile`` and other settings
+        (``PATCH``; only the keys given are sent). Email, phone and username
+        are no longer changed here (``409 identifier_change_required``): use
+        the identifier calls (:meth:`add_identifier`, ...)."""
+        return self._admin._call("PATCH", _user(app_id, user_id), dict(fields))
+
+    def set_labels(self, app_id: str, user_id: str, labels: Labels) -> User:
+        """Replaces all of the user's labels (``{}`` removes them). Users do
+        not choose labels themselves: your backend sets them with this."""
+        return self._admin._call("PUT", f"{_user(app_id, user_id)}/labels", dict(labels))
 
     def batch(self, app_id: str, ids: List[str]) -> UserBatch:
         """Up to 100 users by id in one call, across regions. Returns
@@ -507,6 +616,36 @@ class _Users:
         self._admin._call(
             "DELETE", f"{_app(app_id)}/users/{quote(user_id, safe='')}/passkeys/{quote(passkey_id, safe='')}"
         )
+
+    # -- identifiers (owner / admin) ---------------------------------------
+    # A Support-role member's call answers ``202 {"status": "approval_requested",
+    # "request"}`` instead: an owner or admin approves it.
+
+    def list_identifiers(self, app_id: str, user_id: str) -> Dict[str, Any]:
+        """The user's identifiers (``{"identifiers": [...], ...}``)."""
+        return self._admin._call("GET", f"{_user(app_id, user_id)}/identifiers")
+
+    def add_identifier(
+        self, app_id: str, user_id: str, *, kind: str, value: str, primary: Optional[bool] = None, **fields: Any
+    ) -> Dict[str, Any]:
+        """Adds an email, phone or username. Owner-set values start
+        unverified; the user's channels are told first."""
+        body = without_none({"kind": kind, "value": value, "primary": primary, **fields})
+        return self._admin._call("POST", f"{_user(app_id, user_id)}/identifiers", body)
+
+    def update_identifier(self, app_id: str, user_id: str, identifier_id: str, **fields: Any) -> Dict[str, Any]:
+        """Changes an identifier (``value``, ``primary``, ...; only the keys given)."""
+        return self._admin._call(
+            "PATCH", f"{_user(app_id, user_id)}/identifiers/{quote(identifier_id, safe='')}", dict(fields)
+        )
+
+    def delete_identifier(self, app_id: str, user_id: str, identifier_id: str) -> Optional[Dict[str, Any]]:
+        """Removes an identifier (``409 last_identifier`` / ``required_identifier``)."""
+        return self._admin._call("DELETE", f"{_user(app_id, user_id)}/identifiers/{quote(identifier_id, safe='')}")
+
+    def unfreeze(self, app_id: str, user_id: str) -> Dict[str, Any]:
+        """Lifts the freeze a disputed identifier change put on the account."""
+        return self._admin._call("POST", f"{_user(app_id, user_id)}/unfreeze")
 
 
 class _Invitations:
@@ -648,6 +787,21 @@ class _Tokens:
         return self._admin._call("POST", f"{_app(app_id)}/tokens/verify", {"token": token})
 
 
+class _Links:
+    def __init__(self, admin: "FoxLoginServer") -> None:
+        self._admin = admin
+
+    def verify(
+        self, token: str, *, expect_email: Optional[str] = None, expect_user_id: Optional[str] = None
+    ) -> LinkVerification:
+        """Checks that a link token (magic link, reset, verification,
+        invitation) is still bound to the same user and value:
+        ``{"valid", "user_id", "identifier"}``. A link whose user or value
+        changed since it was sent raises ``410 link_stale``. Secret key only."""
+        body = without_none({"token": token, "expect_email": expect_email, "expect_user_id": expect_user_id})
+        return self._admin._call("POST", "/links/verify", body)
+
+
 class _Organization:
     def __init__(self, admin: "FoxLoginServer") -> None:
         self._admin = admin
@@ -708,6 +862,7 @@ class FoxLoginServer:
         self.invitations = _Invitations(self)
         self.providers = _Providers(self)
         self.tokens = _Tokens(self)
+        self.links = _Links(self)
         self.organization = _Organization(self)
 
     def close(self) -> None:

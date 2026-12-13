@@ -43,10 +43,9 @@ def enable_totp(fox: FoxLoginFrontend, *, code: str, mfa_token: Optional[str] = 
     ``mfa_token``, the user the waiting sign-in signed in (else ``None``)."""
     answer = _mfa_call(fox, "/v1/client/mfa/totp/enable", {"code": code}, mfa_token) or {}
     user: Optional[User] = None
-    if mfa_token and answer.get("user") and answer.get("access_token"):
+    if mfa_token and answer.get("access_token"):
         host = fox._mfa_hosts.pop(mfa_token, None) or fox._entry_host()
-        fox._save(answer["user"], answer, host)
-        user = answer["user"]
+        user = fox._signed_in_user(answer, host)
     return {"recovery_codes": list(answer.get("recovery_codes") or []), "user": user}
 
 
@@ -92,10 +91,9 @@ def enable_sms_mfa(fox: FoxLoginFrontend, *, code: str, mfa_token: Optional[str]
     sign-in is finished and ``user`` is the signed-in user (else ``None``)."""
     answer = _mfa_call(fox, "/v1/client/mfa/sms/enable", {"code": code}, mfa_token) or {}
     user: Optional[User] = None
-    if mfa_token and answer.get("user") and answer.get("access_token"):
+    if mfa_token and answer.get("access_token"):
         host = fox._mfa_hosts.pop(mfa_token, None) or fox._entry_host()
-        fox._save(answer["user"], answer, host)
-        user = answer["user"]
+        user = fox._signed_in_user(answer, host)
     return {"factor": "sms", "phone": answer.get("phone"), "user": user}
 
 
@@ -140,10 +138,9 @@ async def aenable_totp(fox: AsyncFoxLoginFrontend, *, code: str, mfa_token: Opti
     ``mfa_token``, the user the waiting sign-in signed in (else ``None``)."""
     answer = await _amfa_call(fox, "/v1/client/mfa/totp/enable", {"code": code}, mfa_token) or {}
     user: Optional[User] = None
-    if mfa_token and answer.get("user") and answer.get("access_token"):
+    if mfa_token and answer.get("access_token"):
         host = fox._mfa_hosts.pop(mfa_token, None) or await fox._entry_host()
-        await fox._save(answer["user"], answer, host)
-        user = answer["user"]
+        user = await fox._signed_in_user(answer, host)
     return {"recovery_codes": list(answer.get("recovery_codes") or []), "user": user}
 
 
@@ -189,10 +186,9 @@ async def aenable_sms_mfa(fox: AsyncFoxLoginFrontend, *, code: str, mfa_token: O
     sign-in is finished and ``user`` is the signed-in user (else ``None``)."""
     answer = await _amfa_call(fox, "/v1/client/mfa/sms/enable", {"code": code}, mfa_token) or {}
     user: Optional[User] = None
-    if mfa_token and answer.get("user") and answer.get("access_token"):
+    if mfa_token and answer.get("access_token"):
         host = fox._mfa_hosts.pop(mfa_token, None) or await fox._entry_host()
-        await fox._save(answer["user"], answer, host)
-        user = answer["user"]
+        user = await fox._signed_in_user(answer, host)
     return {"factor": "sms", "phone": answer.get("phone"), "user": user}
 
 

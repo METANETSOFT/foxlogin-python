@@ -87,8 +87,7 @@ def finish_passkey_mfa(fox: FoxLoginFrontend, *, mfa_token: str, passkey_token: 
         host,
     )
     fox._mfa_hosts.pop(mfa_token, None)
-    fox._save(session["user"], session, host)
-    return session["user"]
+    return fox._signed_in_user(session, host)
 
 
 # -- asyncio ---------------------------------------------------------------
@@ -152,5 +151,4 @@ async def afinish_passkey_mfa(fox: AsyncFoxLoginFrontend, *, mfa_token: str, pas
         host,
     )
     fox._mfa_hosts.pop(mfa_token, None)
-    await fox._save(session["user"], session, host)
-    return session["user"]
+    return await fox._signed_in_user(session, host)

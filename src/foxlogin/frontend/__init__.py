@@ -7,9 +7,10 @@
     fox.sign_in(email=email, password=password)
 
 :class:`FoxLoginFrontend` (and :class:`AsyncFoxLoginFrontend`) has sign-up
-(one call or in steps), password and email-code sign-in, password reset, the
-second sign-in step with a code (``verify_mfa``), tokens and refresh, profile,
-sign-out, region lookup and the discovery document. Every other feature is its
+(one call or in steps, with an email, a phone or a username; guests), password
+and code sign-in, password reset, the second sign-in step with a code
+(``verify_mfa``), requirements (``complete_requirements``), tokens and
+refresh, profile, sign-out, region lookup and the discovery document. Every other feature is its
 own module of functions that take the client as their first argument; a module
 is loaded only when the application imports it:
 
@@ -20,6 +21,7 @@ is loaded only when the application imports it:
     foxlogin.frontend.sms          sign-in with an SMS code
     foxlogin.frontend.hosted       the hosted sign-in pages
     foxlogin.frontend.invitations  invitation links
+    foxlogin.frontend.identifiers  the user's email addresses, phones and usernames
 
 ``FoxLogin`` / ``AsyncFoxLogin`` from :mod:`foxlogin` are the same clients with
 every feature as a method. Server code (secret keys, token verification) is in
@@ -39,6 +41,9 @@ from ..storage import (
 )
 from ..types import (
     AppConfig,
+    AppIdentifiers,
+    Identifier,
+    RequirementsResult,
     CustomField,
     FieldRule,
     IpCheck,
@@ -50,7 +55,7 @@ from ..types import (
     TokenPair,
     User,
 )
-from ..validate import is_valid_email, is_valid_phone, is_valid_username, normalize_phone
+from ..validate import identifier_kind, is_valid_email, is_valid_phone, is_valid_username, normalize_phone
 from ._async_core import AsyncFoxLoginFrontend
 from ._core import AuthState, FoxLoginFrontend, region_from_publishable_key
 
@@ -70,6 +75,9 @@ __all__ = [
     "memory_storage",
     "async_memory_storage",
     "AppConfig",
+    "AppIdentifiers",
+    "Identifier",
+    "RequirementsResult",
     "CustomField",
     "FieldRule",
     "IpCheck",
@@ -84,4 +92,5 @@ __all__ = [
     "is_valid_phone",
     "is_valid_username",
     "normalize_phone",
+    "identifier_kind",
 ]

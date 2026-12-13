@@ -327,6 +327,87 @@ A missing or invalid field raises `FoxLoginError` with code `missing_field` / `i
 (400) or `field_taken` (409); `err.details["field"]` names the field. A sign-in method that is
 off answers `method_disabled` (403).
 
+`email` is a field key too: its `mode` (`off` / `optional` / `required`; `on` is read as
+`optional`) says whether sign-up asks for an email. A custom field that was turned off carries
+`off_since` (RFC 3339, or `None`); it can be deleted once it has been off for 30 days
+(`422 custom_field_not_deletable` before that).
+
+### Email, phone or username accounts
+
+Users sign in with an email address, a phone number (E.164) or a username; an account may
+have no email (`user["email"] is None`). `app["identifiers"]` says which kinds the application
+takes (`"email"`, `"phone"`, `"username"`: `off` / `optional` / `required`), whether it takes
+guests (`guest`) and the calling code a national number gets (`default_calling_code`).
+
+```python
+# Sign-up with any of them (at least one). Email or phone: a code goes there.
+fox.sign_up(phone="+905321234567", password=pw, country="TR")   # {"status": "verification_sent", "channel": "phone"}
+fox.verify_sign_up(phone="+905321234567", code=code)
+# Username only: no code, signed in at once.
+fox.sign_up(username="ece_k", password=pw, country="TR")         # {"status": "signed_in", "user": {...}}
+# Guests (Pro and higher, when the application turns them on; else 403 guest_disabled):
+fox.sign_up_as_guest(country="TR")                                # username "guest-…"
+
+# One sign-in box: email, phone or username, read like Fox Login reads it.
+fox.sign_in(identifier=typed, password=pw)                        # email=... keeps working
+fox.send_sign_in_code(identifier=typed); fox.verify_sign_in_code(identifier=typed, code=code)
+fox.start_password_reset(identifier=typed)                        # SMS code for a phone
+fox.confirm_password_reset(identifier=typed, code=code, password=new_pw)
+foxlogin.identifier_kind("0532 123 45 67", "90")                  # ("phone", "+905321234567")
+```
+
+Users do not choose labels at sign-up any more (the server answers `400 labels_not_allowed`).
+
+### Requirements: what an account still owes
+
+A correct sign-in may answer `{"status": "requirements", "requirements", "details",
+"requirements_token", "expires_in"}` instead of a session: a required field or identifier is
+missing (`data_required`, `details["fields"]` / `details["identifiers"]`), or a value must be
+verified (`verification_required`, `details["verify"]`). Nobody is signed in yet:
+`fox.user` is `None` and `get_token()` returns `None`. The restricted token
+(`fox.requirements_token`) works only for the profile, adding and verifying identifiers and
+completing:
+
+```python
+result = fox.sign_in(identifier=typed, password=pw)
+if result["status"] == "requirements":
+    fox.update_profile(profile={"company": "Anka"})               # sent with the requirements token
+    fox.start_identifier_change(action="add", kind="email", value="ece@anka.com.tr")
+    ...
+    result = fox.complete_requirements()                           # signed_in, or requirements again
+```
+
+`complete_requirements()` raises `403 requirements_pending` (`details["requirements"]`) while
+something is still owed. A second-factor step that ends in requirements (`verify_mfa`,
+`enable_totp(mfa_token=...)`, ...) raises the same error with the `requirements` answer in
+`details` and keeps the token. Your backend never accepts such a token (see `verify_token`).
+
+### Change an email, phone or username
+
+```python
+from foxlogin.frontend.identifiers import (
+    list_identifiers, start_identifier_change, submit_identifier_change_old_code,
+    submit_identifier_change_factor, confirm_identifier_change,
+)
+
+ids = list_identifiers(fox)          # {"identifiers": [...], "factors": {...}, "frozen": False}
+change = start_identifier_change(fox, action="change", kind="email",
+                                 identifier_id=ids["identifiers"][0]["id"], value="new@anka.com.tr")
+# change["steps"]: old_code (sent to the current value), factor, new_code
+submit_identifier_change_old_code(fox, change_id=change["id"], code=old_code)
+submit_identifier_change_factor(fox, change_id=change["id"], totp=app_code)   # or recovery_code=, passkey
+confirm_identifier_change(fox, change_id=change["id"], code=new_code)        # {"user", "identifiers"}
+```
+
+`FoxLogin` has the same calls as methods (`fox.list_identifiers()`, ...), plus
+`resend_identifier_change_code`, `cancel_identifier_change`, `start_identifier_change_passkey`,
+`make_identifier_primary`, `dispute_identifier_change(token=...)` (the "this wasn't me" link
+sent to the old value) and `restore_identifier_dispute`. Every add, change or delete needs an
+authenticator app, a passkey or recovery codes enrolled first (`403 strong_factor_required`,
+`details["factors"]`); SMS and email codes never count as the factor. Other answers:
+`409 identifier_taken`, `409 last_identifier`, `409 required_identifier`,
+`423 identifiers_frozen` (a change was disputed), `402 plan_limit`.
+
 ## Server: check tokens and manage users
 
 ```python
@@ -379,9 +460,14 @@ ML-DSA-44 is verified by the `cryptography` package and needs a release that has
 Without it an ML-DSA-44 token is refused with `invalid_token`; it is never accepted unchecked.
 EdDSA tokens are not affected.
 
+A token with a non-empty `req` claim belongs to a sign-in that still owes requirements: it is
+refused with `FoxLoginError` `requirements_pending` (403, `details["requirements"]`), never
+treated as a signed-in user.
+
 The claims also say how the user authenticated: `amr`, `auth_time`, `mfa`, `mfa_time` (and
-`email`, `email_verified` when the application turned email claims on). Before a sensitive
-action:
+`email`, `email_verified` when the application turned email claims on and the user has an
+email; `phone_number`, `phone_number_verified`, `preferred_username` with identifier claims).
+Before a sensitive action:
 
 ```python
 from foxlogin import require_fresh_auth
@@ -403,10 +489,37 @@ admin.invitations.bulk("app_...", emails=[...], country="TR")
 admin.invitations.list("app_...", status="pending"); admin.invitations.revoke("app_...", inv["id"])
 admin.invitations.resend("app_...", inv["id"])
 
+# Users with an email, a phone and/or a username (at least one):
+admin.users.create("app_...", phone="+905321234567", phone_verified=True, country="TR")
+admin.users.list("app_...", email_verified=False)     # also phone_verified=False, q=, label=, ...
+admin.users.update("app_...", user_id, name="Ece")    # email/phone/username: 409 identifier_change_required
+admin.users.list_identifiers("app_...", user_id)
+admin.users.add_identifier("app_...", user_id, kind="email", value="ece@anka.com.tr")  # starts unverified
+admin.users.update_identifier("app_...", user_id, identifier_id, primary=True)
+admin.users.delete_identifier("app_...", user_id, identifier_id)
+admin.users.unfreeze("app_...", user_id)              # after a disputed change
+# A Support-role member's identifier call answers {"status": "approval_requested", "request"}.
+
+# Is a link (magic link, reset, invitation) still bound to its user and value?
+admin.links.verify(token, expect_email="ece@anka.com.tr")   # {"valid", "user_id", "identifier"}; 410 link_stale
+
 admin.providers.list("app_...")
 admin.providers.update("app_...", "github", enabled=True, mode="custom",
                        credentials={"client_id": "...", "client_secret": os.environ["GITHUB_CLIENT_SECRET"]})
 ```
+
+### Let users choose a label
+
+Users cannot pick labels at sign-up any more. Show the choices in your own app, send the
+choice to your backend, and set it there with the secret key:
+
+```python
+# Your backend, after checking the user's token:
+claims = verify_token(bearer_token, application_id="app_...")
+admin.users.set_labels("app_...", claims["sub"], {"store": chosen_store})   # replaces all labels
+```
+
+The new labels are in the session token from the user's next refresh.
 
 ### FastAPI middleware
 
@@ -477,6 +590,13 @@ admin.request("users.sessions.revoke_all", params={"app_id": "app_...", "user_id
 Every failure raises `FoxLoginError` with `status`, `code` (`invalid_credentials`,
 `invalid_code`, `rate_limited`, `email_exists`, `country_not_allowed`, `invalid_token`,
 `wrong_application`, ...), `message`, `retryable` and `retry_after` (seconds).
+
+`foxlogin.errors` has constants for the identifier codes: `STRONG_FACTOR_REQUIRED` (403),
+`LINK_STALE` (410), `REQUIREMENTS_PENDING` (403), `IDENTIFIER_TAKEN`,
+`IDENTIFIER_CHANGE_REQUIRED`, `LAST_IDENTIFIER`, `REQUIRED_IDENTIFIER` (409),
+`IDENTIFIERS_FROZEN` (423), `LABELS_NOT_ALLOWED`, `MISSING_IDENTIFIER` (400), `GUEST_DISABLED`
+(403), `PLAN_LIMIT` (402), `CUSTOM_FIELD_NOT_DELETABLE` (422), `INVALID_PHONE`,
+`INVALID_USERNAME`; `IDENTIFIER_ERROR_CODES` holds them all.
 
 ## AI agents
 
