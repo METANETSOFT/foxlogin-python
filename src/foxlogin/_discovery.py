@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import threading
 import time
@@ -26,6 +27,8 @@ from .errors import FoxLoginError
 
 DISCOVERY_PATH = "/.well-known/foxlogin-configuration"
 DEFAULT_DISCOVERY_BASE = "https://api.foxlogin.app"
+# The environment variable that names the deployment's root (e.g. staging).
+BASE_URL_ENV = "FOXLOGIN_BASE_URL"
 DEFAULT_ISSUER = "https://api.foxlogin.app"
 DEFAULT_JWKS_URI = "https://api.foxlogin.app/.well-known/jwks.json"
 KNOWN_VERSIONS = (1,)
@@ -123,6 +126,17 @@ BUILTIN_OPERATIONS: Dict[str, Tuple[str, str, str]] = {
     "users.get": ("GET", "/v1/applications/{app_id}/users/{user_id}", "management"),
     "users.passkeys.delete": ("DELETE", "/v1/applications/{app_id}/users/{user_id}/passkeys/{passkey_id}", "management"),
     "users.passkeys.list": ("GET", "/v1/applications/{app_id}/users/{user_id}/passkeys", "management"),}
+
+
+def env_base_url() -> Optional[str]:
+    """``FOXLOGIN_BASE_URL`` from the environment, trimmed and without trailing
+    slashes; ``None`` when unset or empty. It names the deployment's root, where
+    the discovery document is served (``https://api-staging.foxlogin.app``).
+    Explicit ``base_url`` / ``discovery_url`` options win over it."""
+    value = os.environ.get(BASE_URL_ENV)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip().rstrip("/") or None
 
 
 def builtin_region_host(region: str) -> str:
@@ -556,7 +570,9 @@ def shared_discovery(
     server side (memory only): every ``verify_token`` with the same HTTP client
     shares the copy."""
     allowed = tuple(allowed_hosts or ())
-    target = url or base_url or DEFAULT_DISCOVERY_BASE
+    # Explicit options win; then FOXLOGIN_BASE_URL; then the built-in host.
+    env = None if (url or base_url) else env_base_url()
+    target = url or base_url or env or DEFAULT_DISCOVERY_BASE
     key = f"{target}|{base_url or ''}|{','.join(allowed)}"
     with _shared_lock:
         by_key = _shared.get(http)
@@ -565,6 +581,6 @@ def shared_discovery(
             _shared[http] = by_key
         found = by_key.get(key)
         if found is None:
-            found = Discovery(target, HostPolicy((url, base_url), allowed))
+            found = Discovery(target, HostPolicy((url, base_url, env), allowed))
             by_key[key] = found
         return found

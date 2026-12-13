@@ -293,8 +293,8 @@ def verify_token(
 
     The key sets and the issuer come from the discovery document
     (``jwks_uris``: one key set per region, so a region added later verifies
-    without an update; ``issuer``), read from ``discovery_url`` (default
-    ``https://api.foxlogin.app``) and kept like every other copy of it; an
+    without an update; ``issuer``), read from ``discovery_url`` (default: the
+    ``FOXLOGIN_BASE_URL`` environment variable, else ``https://api.foxlogin.app``) and kept like every other copy of it; an
     unknown ``kid`` refreshes the document first. ``jwks_url`` (one key set)
     and ``issuer`` override them; with ``jwks_url`` or ``keys`` no document is
     read and the issuer is ``https://api.foxlogin.app`` unless ``issuer`` says
@@ -682,11 +682,13 @@ class FoxLoginAdmin:
             )
         self._key = key
         # A base_url pins the Management API host; otherwise it is the document's ``management_api``.
-        self._base = base_url.rstrip("/") if base_url else None
+        # Without base_url / discovery_url, FOXLOGIN_BASE_URL (when set) is the base.
+        base = base_url or (None if discovery_url else _discovery.env_base_url())
+        self._base = base.rstrip("/") if base else None
         self._http = http_client or httpx.Client()
         self._discovery = _discovery.Discovery(
             discovery_url or self._base or _discovery.DEFAULT_DISCOVERY_BASE,
-            _discovery.HostPolicy((base_url, discovery_url), allowed_hosts or ()),
+            _discovery.HostPolicy((self._base, discovery_url), allowed_hosts or ()),
         )
         self.applications = _Applications(self)
         self.users = _Users(self)

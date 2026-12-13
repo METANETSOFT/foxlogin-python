@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `FOXLOGIN_BASE_URL` environment variable: the deployment root (e.g.
+  `https://api-staging.foxlogin.app`) where the discovery document is read, for `FoxLogin`,
+  `AsyncFoxLogin`, `FoxLoginAdmin` and `verify_token`. Explicit `base_url` / `discovery_url`
+  options win.
+
 ## 0.11.0b2 — 2026-12-13
 
 SDK contract 0.11: username sign-in and new Management API calls.

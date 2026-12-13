@@ -387,6 +387,11 @@ package was released is used without updating it.
 - **Host check.** A document is used only when every host in it is `https` on `foxlogin.app`
   or a name under it. Anything else (a tampered or misconfigured document) is ignored and the
   last good copy stays in use.
+- **`FOXLOGIN_BASE_URL` (staging, self-hosting).** Set this environment variable to the
+  deployment root, e.g. `FOXLOGIN_BASE_URL=https://api-staging.foxlogin.app`, and every client
+  (`FoxLogin`, `AsyncFoxLogin`, `FoxLoginAdmin`, `verify_token`) reads the discovery document
+  there and uses its region hosts, Management API and key sets, with no code change. An
+  explicit `base_url` or `discovery_url` wins over the variable; an empty value is ignored.
 - **Override (tests, self-hosting, staging).** `base_url` reads the document from that host
   and trusts that host name; `discovery_url` reads it from another address;
   `allowed_hosts=["auth.example.com", "http://localhost:8081"]` lets the document name other

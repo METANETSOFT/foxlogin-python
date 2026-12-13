@@ -77,9 +77,12 @@ class AsyncFoxLogin:
         self._host_overrides = _regions.normalize_hosts(region_hosts)
         self._explicit_base = base_url.rstrip("/") if base_url else None
         # Hosts and paths: the discovery document, read from the entry host (or discovery_url).
+        # FOXLOGIN_BASE_URL names the deployment root, where the document is read; region
+        # hosts then come from the document. Explicit options win.
+        env = None if (base_url or discovery_url) else _discovery.env_base_url()
         self._discovery = _discovery.Discovery(
-            discovery_url or self.base_url,
-            _discovery.HostPolicy((base_url, discovery_url), allowed_hosts or ()),
+            discovery_url or env or self.base_url,
+            _discovery.HostPolicy((base_url, discovery_url, env), allowed_hosts or ()),
             store=self._storage,
         )
         self._entry_region = _regions.entry_region(publishable_key)
