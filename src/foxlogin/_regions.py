@@ -60,6 +60,32 @@ def phone_key(phone: str) -> str:
     return f"phone:{normalize_phone(phone) or phone.strip()}"
 
 
+def username_key(username: str) -> str:
+    """Cache key of a username in the same map as email addresses."""
+    return f"username:{username.strip().lower()}"
+
+
+def exactly_one(**values: Optional[str]) -> Tuple[str, str]:
+    """The one argument given, as ``(name, value)``; ``invalid_field``
+    (status ``0``) when none or several are."""
+    given = [(k, v) for k, v in values.items() if v is not None]
+    if len(given) != 1:
+        raise FoxLoginError(
+            status=0,
+            code="invalid_field",
+            message="Pass exactly one of " + ", ".join(values) + ".",
+            details={},
+        )
+    return given[0]
+
+
+def username_sign_in(config: Optional[Mapping[str, Any]]) -> bool:
+    """Whether the application lets users sign in with their username
+    (``sign_in.username`` of the app info, SDK contract 0.11)."""
+    sign_in = (config or {}).get("sign_in")
+    return isinstance(sign_in, Mapping) and sign_in.get("username") is True
+
+
 def invalid_phone() -> FoxLoginError:
     return FoxLoginError(
         status=0,

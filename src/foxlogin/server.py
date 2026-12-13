@@ -19,7 +19,7 @@ from . import _discovery
 from ._flows import without_none
 from ._http import request_sync
 from .errors import FoxLoginError
-from .types import Application, Labels, Passkey, Provider, SessionClaims, User, UserBatch, UserInvitation
+from .types import Application, ClaimLink, Labels, Passkey, Provider, SessionClaims, TokenVerification, User, UserBatch, UserInvitation
 
 # The built-in issuer; the discovery document's ``issuer`` is used when it can be read.
 ISSUER = "https://api.foxlogin.app"
@@ -418,15 +418,32 @@ class _Applications:
         sector: Optional[str] = None,
         user_countries: Optional[list] = None,
         country_restriction: Optional[Dict[str, Any]] = None,
+        token_alg: Optional[str] = None,
     ) -> Application:
-        body = {
+        """Creates an application (organization API key only). ``token_alg``:
+        the signature algorithm of its session tokens, ``"EdDSA"`` (default)
+        or ``"ML-DSA-44"``; sent only when given."""
+        body: Dict[str, Any] = {
             "name": name,
             "region": region,
             "sector": sector,
             "user_countries": user_countries or [],
             "country_restriction": country_restriction,
         }
+        if token_alg is not None:
+            body["token_alg"] = token_alg
         return self._admin._call("POST", "/applications", body)
+
+    def update(self, app_id: str, *, sign_in: Optional[Dict[str, Any]] = None, **fields: Any) -> Application:
+        """Changes an application's settings (``PATCH``): only the keys given
+        are sent. ``sign_in={"username": True}`` lets users sign in with their
+        username; it needs the ``username`` user field on
+        (``400 username_field_off`` otherwise). Other settings of the
+        Management API go in ``fields`` under their API names."""
+        body: Dict[str, Any] = dict(fields)
+        if sign_in is not None:
+            body["sign_in"] = sign_in
+        return self._admin._call("PATCH", _app(app_id), body)
 
     def list(self) -> Dict[str, Any]:
         return self._admin._call("GET", "/applications")
@@ -600,6 +617,36 @@ class _Providers:
         return self._admin._call("PUT", f"{_app(app_id)}/providers/{quote(provider, safe='')}", body)
 
 
+class _Tokens:
+    def __init__(self, admin: "FoxLoginAdmin") -> None:
+        self._admin = admin
+
+    def verify(self, app_id: str, token: str) -> TokenVerification:
+        """Asks Fox Login to check a session token of the application:
+        ``{"valid": True, "alg", "claims"}``, or :class:`FoxLoginError` with
+        status ``401`` for a token that is not valid. Needs the ``users:read``
+        scope.
+
+        **Server only.** Never call it from a browser or an app (the API
+        refuses requests with ``Origin`` or ``Sec-Fetch-Site``:
+        ``403 secret_key_in_browser``), and keep using the local
+        :func:`verify_token` by default: this is a fallback for platforms
+        that cannot verify an algorithm locally. Like local verification it
+        does not check whether the session was revoked."""
+        return self._admin._call("POST", f"{_app(app_id)}/tokens/verify", {"token": token})
+
+
+class _Organization:
+    def __init__(self, admin: "FoxLoginAdmin") -> None:
+        self._admin = admin
+
+    def claim_link(self) -> ClaimLink:
+        """For an organization an AI agent opened over MCP: ``{"claim_url"}``,
+        the page where a person takes the organization over. Organization API
+        key only; ``409 already_claimed``, ``404 not_agent_account``."""
+        return self._admin._call("POST", "/claim-link")
+
+
 class FoxLoginAdmin:
     """Management API client for your backend.
 
@@ -645,6 +692,8 @@ class FoxLoginAdmin:
         self.users = _Users(self)
         self.invitations = _Invitations(self)
         self.providers = _Providers(self)
+        self.tokens = _Tokens(self)
+        self.organization = _Organization(self)
 
     def close(self) -> None:
         self._http.close()

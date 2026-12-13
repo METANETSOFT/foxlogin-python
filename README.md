@@ -38,6 +38,17 @@ token = fox.get_token()
 fox.sign_out()
 ```
 
+Where the application lets users sign in with their username (dashboard: the `username` user
+field on, then sign-in with username; `fox.get_app_config()["sign_in"].get("username")`), pass
+what the user typed as `identifier`. It is the email address or the username; a wrong or
+unknown username answers like a wrong password (`invalid_credentials`, 401). `email=` keeps
+working and is sent as before.
+
+```python
+result = fox.sign_in(identifier="ayse", password=password)   # or identifier="ayse@example.com"
+fox.locate(username="ayse")  # {"region": "TR", "host": ...}; sign_in does this for you
+```
+
 Passwordless sign-in and password reset follow the same
 `{"status": "signed_in" | "mfa_required" | "mfa_setup_required"}` shape:
 
@@ -284,6 +295,21 @@ app = org.applications.create(name="Anka Market", region="TR")
 
 Keep both keys on your server. Never ship them to a browser or app.
 
+```python
+# Settings: username sign-in needs the username user field on (400 username_field_off otherwise).
+org.applications.update("app_...", sign_in={"username": True})
+# Post-quantum session tokens for a new application (default "EdDSA"):
+org.applications.create(name="Anka Kasa", region="TR", token_alg="ML-DSA-44")
+
+# Fallback only: Fox Login checks the token (scope users:read) -> {"valid": True, "alg", "claims"},
+# FoxLoginError 401 when it is not valid. Server only: the API refuses calls from a browser or app
+# (403 secret_key_in_browser). verify_token() checks tokens locally and stays the default.
+answer = admin.tokens.verify("app_...", bearer_token)
+
+# An organization an AI agent opened over MCP: the page where you take it over.
+org.organization.claim_link()  # {"claim_url": "https://..."}; 409 already_claimed
+```
+
 `verify_token` accepts tokens issued by `https://api.foxlogin.app`, caches the public keys for an
 hour and refetches them once when it sees a new key id. It picks the key by the token's `kid`
 and refuses the token unless its `alg` is the algorithm of that key: EdDSA (Ed25519), or
@@ -390,10 +416,16 @@ Every failure raises `FoxLoginError` with `status`, `code` (`invalid_credentials
 `invalid_code`, `rate_limited`, `email_exists`, `country_not_allowed`, `invalid_token`,
 `wrong_application`, ...), `message`, `retryable` and `retry_after` (seconds).
 
+## AI agents
+
+An AI agent can start without a key: the MCP server at `https://api.foxlogin.app/mcp` has the
+tool `create_account`, which opens an organization and an application for it. A person takes the
+organization over later through its claim link (`FoxLoginAdmin.organization.claim_link()`).
+
 ## Other languages
 
 JavaScript/TypeScript, Go, PHP, Java, .NET, Ruby, Rust, Swift, Kotlin and Dart SDKs follow the
-same contract: see [SDK-SPEC.md](../SDK-SPEC.md).
+same contract (SDK contract 0.11): see [SDK-SPEC.md](../SDK-SPEC.md).
 
 ## License
 

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.11.0b2 — 2026-12-13
+
+SDK contract 0.11: username sign-in and new Management API calls.
+
+- **Sign in with a username.** `sign_in(identifier=..., password=...)` sends
+  `{"identifier", "password"}`: the email address, or the username where the application's
+  `sign_in.username` is on. An identifier without `@` is located with
+  `POST /v1/client/locate {"username"}` (cached like addresses) when username sign-in is on.
+  `sign_in(email=..., password=...)` keeps working and sends `email`. Sync and async clients.
+- **`locate(email=|phone=|username=)`**: the region of a user, public on both clients.
+- **App info**: `AppConfig["sign_in"]` has `username` (bool).
+- **`FoxLoginAdmin.tokens.verify(app_id, token)`** → `POST /v1/applications/{app_id}/tokens/verify`
+  (`{"valid", "alg", "claims"}`, `401` when not valid). Server only (the API refuses browser
+  calls with `403 secret_key_in_browser`); a fallback, local `verify_token` stays the default.
+- **`applications.create(..., token_alg=)`** (`"EdDSA"` or `"ML-DSA-44"`) and
+  **`applications.update(app_id, sign_in={"username": True}, **fields)`** (`PATCH`).
+- **`FoxLoginAdmin.organization.claim_link()`** → `POST /v1/claim-link` (`{"claim_url"}`).
+- New error codes pass through as `FoxLoginError.code`: `required_after_users`,
+  `username_field_off`, `secret_key_in_browser`, `already_claimed`, `not_agent_account`,
+  `claim_not_found`, `agent_sign_ups_closed`.
+- README: AI agents can start with the MCP server `https://api.foxlogin.app/mcp`
+  (tool `create_account`, no key).
+
 ## 0.11.0b1 — 2026-12-11
 
 SDK contract 0.11: hosts and paths come from the deployment's discovery document.

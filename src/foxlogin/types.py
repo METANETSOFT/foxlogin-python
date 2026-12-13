@@ -194,6 +194,9 @@ class UserFields(TypedDict):
 class SignInMethods(TypedDict):
     password: bool
     email_code: bool
+    username: NotRequired[bool]
+    """Users may sign in with their username instead of the email address
+    (``sign_in(identifier=..., password=...)``). Since SDK contract 0.11."""
 
 
 class ProviderState(TypedDict):
@@ -317,3 +320,20 @@ class UserBatch(TypedDict):
     not_found: List[str]
     regions_unavailable: List[str]
     partial: bool
+
+
+# -- since 0.11 ---------------------------------------------------------------
+
+
+class TokenVerification(TypedDict):
+    """The answer of ``FoxLoginAdmin.tokens.verify``."""
+
+    valid: bool
+    alg: Literal["EdDSA", "ML-DSA-44"]
+    claims: SessionClaims
+
+
+class ClaimLink(TypedDict):
+    """The answer of ``FoxLoginAdmin.organization.claim_link``."""
+
+    claim_url: str

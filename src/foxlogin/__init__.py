@@ -27,6 +27,7 @@ from .validate import is_valid_email, is_valid_phone, is_valid_username, normali
 from .types import (
     AppConfig,
     Application,
+    ClaimLink,
     CustomField,
     FieldRule,
     GoogleCountryRequired,
@@ -46,6 +47,7 @@ from .types import (
     SignInResult,
     StepUpResult,
     TokenPair,
+    TokenVerification,
     TotpEnabled,
     TotpSetup,
     User,
@@ -55,7 +57,7 @@ from .types import (
 
 from ._discovery import DiscoveryDocument
 
-__version__ = "0.11.0b1"
+__version__ = "0.11.0b2"
 
 __all__ = [
     "__version__",
@@ -103,6 +105,8 @@ __all__ = [
     "UserInvitation",
     "Provider",
     "UserBatch",
+    "TokenVerification",
+    "ClaimLink",
     "is_valid_email",
     "is_valid_phone",
     "is_valid_username",

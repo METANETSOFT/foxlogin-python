@@ -313,6 +313,45 @@ class AsyncFoxLogin:
         self._email_hosts[key] = host
         return host
 
+    async def _host_for_username(self, username: str) -> str:
+        """The region host of the user with this username (sign-in with a
+        username, SDK contract 0.11), asked once per username and cached like
+        email addresses."""
+        key = _regions.username_key(username)
+        known = self._email_hosts.get(key)
+        if known:
+            return known
+        try:
+            answer = await self._post("/v1/client/locate", {"username": username.strip()})
+        except FoxLoginError as exc:
+            if exc.code in _regions.LOCATE_FATAL_CODES:
+                raise
+            return await self._entry_host()  # older servers: single region
+        host = _regions.located_host(answer, self._host_overrides)
+        self._email_hosts[key] = host
+        return host
+
+    async def _host_for_identifier(self, identifier: str) -> str:
+        """Where an email address or username signs in: an identifier with
+        ``@`` is located as an email address; one without as a username when
+        the application's ``sign_in.username`` is on, else the entry host
+        answers (``401 invalid_credentials``)."""
+        if "@" in identifier:
+            return await self._host_for_email(identifier)
+        if _regions.username_sign_in(await self._config_or_none()):
+            return await self._host_for_username(identifier)
+        return await self._entry_host()
+
+    async def locate(
+        self, *, email: Optional[str] = None, phone: Optional[str] = None, username: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """The region of the user with this email address, phone number or
+        username (exactly one): ``{"region", "host"}``. Fox Login answers
+        without telling whether such a user exists. The sign-in methods call
+        it for you; ``username`` since SDK contract 0.11."""
+        field, value = _regions.exactly_one(email=email, phone=phone, username=username)
+        return await self._post("/v1/client/locate", {field: value})
+
     async def _session_host(self, session: Optional[_Stored]) -> str:
         """Host of the region the signed-in account lives in: every call after
         sign-in goes there, whichever host the sign-in went to."""
@@ -443,12 +482,20 @@ class AsyncFoxLogin:
             "/v1/client/sign_up/verify", {"email": email, "code": code}, await self._host_for_email(email)
         )
 
-    async def sign_in(self, *, email: str, password: str) -> SignInResult:
-        """Signs in at the region that holds the address (asked once per
-        address with ``/v1/client/locate``)."""
-        return await self._complete_sign_in(
-            "/v1/client/sign_in", {"email": email, "password": password}, await self._host_for_email(email)
-        )
+    async def sign_in(
+        self, *, password: str, email: Optional[str] = None, identifier: Optional[str] = None
+    ) -> SignInResult:
+        """Signs in at the region that holds the account (asked once per
+        address or username with ``/v1/client/locate``).
+
+        Pass ``email`` (sent as ``email``), or ``identifier`` (sent as
+        ``identifier``): the email address, or the username where the
+        application's ``sign_in.username`` is on (SDK contract 0.11). A wrong
+        or unknown username answers like a wrong password
+        (``401 invalid_credentials``)."""
+        field, value = _regions.exactly_one(email=email, identifier=identifier)
+        host = await self._host_for_email(value) if field == "email" else await self._host_for_identifier(value)
+        return await self._complete_sign_in("/v1/client/sign_in", {field: value, "password": password}, host)
 
     async def verify_mfa(self, *, mfa_token: str, code: str, factor: Optional[str] = None) -> User:
         """Second step when a sign-in returned ``mfa_required``: a TOTP or
