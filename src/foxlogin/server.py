@@ -1,4 +1,16 @@
-"""Server-side parts: verifying session tokens and the Management API."""
+"""foxlogin.server: the backend side (secret or organization key). Never
+ship it to a browser or app.
+
+    from foxlogin.server import FoxLoginServer, verify_token
+
+    claims = verify_token(bearer, application_id="app_...")
+    fox = FoxLoginServer(secret_key=os.environ["FOXLOGIN_SECRET_KEY"])
+    user = fox.users.get("app_...", claims["sub"])
+
+:class:`FoxLoginServer` is the Management API client; ``FoxLoginAdmin`` is the
+same class under its earlier name. :func:`verify_token` checks session tokens
+(EdDSA, ML-DSA-44) and :func:`require_fresh_auth` a recent sign-in or step-up.
+This module does not import :mod:`foxlogin.frontend`."""
 
 from __future__ import annotations
 
@@ -407,7 +419,7 @@ def _app(app_id: str) -> str:
 
 
 class _Applications:
-    def __init__(self, admin: "FoxLoginAdmin") -> None:
+    def __init__(self, admin: "FoxLoginServer") -> None:
         self._admin = admin
 
     def create(
@@ -453,7 +465,7 @@ class _Applications:
 
 
 class _Users:
-    def __init__(self, admin: "FoxLoginAdmin") -> None:
+    def __init__(self, admin: "FoxLoginServer") -> None:
         self._admin = admin
 
     def create(
@@ -500,7 +512,7 @@ class _Users:
 class _Invitations:
     """Invitations for people to become users of an application."""
 
-    def __init__(self, admin: "FoxLoginAdmin") -> None:
+    def __init__(self, admin: "FoxLoginServer") -> None:
         self._admin = admin
 
     def create(
@@ -584,7 +596,7 @@ class _Invitations:
 class _Providers:
     """Social login providers of an application (Google, Microsoft, GitHub, Apple)."""
 
-    def __init__(self, admin: "FoxLoginAdmin") -> None:
+    def __init__(self, admin: "FoxLoginServer") -> None:
         self._admin = admin
 
     def list(self, app_id: str) -> Dict[str, List[Provider]]:
@@ -618,7 +630,7 @@ class _Providers:
 
 
 class _Tokens:
-    def __init__(self, admin: "FoxLoginAdmin") -> None:
+    def __init__(self, admin: "FoxLoginServer") -> None:
         self._admin = admin
 
     def verify(self, app_id: str, token: str) -> TokenVerification:
@@ -637,7 +649,7 @@ class _Tokens:
 
 
 class _Organization:
-    def __init__(self, admin: "FoxLoginAdmin") -> None:
+    def __init__(self, admin: "FoxLoginServer") -> None:
         self._admin = admin
 
     def claim_link(self) -> ClaimLink:
@@ -647,8 +659,9 @@ class _Organization:
         return self._admin._call("POST", "/claim-link")
 
 
-class FoxLoginAdmin:
-    """Management API client for your backend.
+class FoxLoginServer:
+    """Management API client for your backend (``FoxLoginAdmin`` is the same
+    class under its earlier name).
 
     Pass a secret key (``sk_live_…``) for one application, or an organization API key
     (``fk_live_…``) for all applications. ``secret_key=`` and ``api_key=`` are the same
@@ -656,10 +669,10 @@ class FoxLoginAdmin:
     organization API key.
 
     Example:
-        fox = FoxLoginAdmin(secret_key=os.environ["FOXLOGIN_SECRET_KEY"])
+        fox = FoxLoginServer(secret_key=os.environ["FOXLOGIN_SECRET_KEY"])
         user = fox.users.create("app_...", email="mehmet@anka.com.tr", country="TR")
 
-        org = FoxLoginAdmin(api_key=os.environ["FOXLOGIN_API_KEY"])  # fk_live_...
+        org = FoxLoginServer(api_key=os.environ["FOXLOGIN_API_KEY"])  # fk_live_...
         app = org.applications.create(name="Anka Market", region="TR")
     """
 
@@ -700,7 +713,7 @@ class FoxLoginAdmin:
     def close(self) -> None:
         self._http.close()
 
-    def __enter__(self) -> "FoxLoginAdmin":
+    def __enter__(self) -> "FoxLoginServer":
         return self
 
     def __exit__(self, *exc_info: object) -> None:
@@ -758,3 +771,7 @@ class FoxLoginAdmin:
             headers={"Authorization": f"Bearer {self._key}"},
             json_body=body,
         )
+
+
+FoxLoginAdmin = FoxLoginServer
+"""The earlier name of :class:`FoxLoginServer`; the same class."""

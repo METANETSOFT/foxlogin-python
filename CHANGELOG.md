@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Frontend and server entry points.** `foxlogin.frontend` (`FoxLoginFrontend`,
+  `AsyncFoxLoginFrontend`: the core client) and `foxlogin.server` (`FoxLoginServer`, with
+  `FoxLoginAdmin` kept as the same class; `verify_token`, `require_fresh_auth`). Features are
+  separate modules of functions taking the client first: `foxlogin.frontend.social`,
+  `.magic_link`, `.passkeys`, `.mfa`, `.sms`, `.hosted`, `.invitations` (async: the
+  `a`-prefixed coroutine of each). A module is loaded only when imported; importing
+  `foxlogin.frontend` loads no feature module and not `foxlogin.server` (PyJWT, cryptography).
+  `from foxlogin import ...` keeps every earlier name and now loads it on first use.
+  `FoxLogin` / `AsyncFoxLogin` keep every method, built on the split.
+- `handle_redirect` from `foxlogin.frontend.social` handles provider returns only; magic links
+  have `handle_magic_link_redirect`. `FoxLogin.handle_redirect` still does both.
+- Python 3.9–3.11: the client module no longer uses a 3.12-only f-string (an error message of
+  `request()` for an operation on the wrong server).
 - `FOXLOGIN_BASE_URL` environment variable: the deployment root (e.g.
   `https://api-staging.foxlogin.app`) where the discovery document is read, for `FoxLogin`,
   `AsyncFoxLogin`, `FoxLoginAdmin` and `verify_token`. Explicit `base_url` / `discovery_url`

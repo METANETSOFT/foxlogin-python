@@ -10,6 +10,63 @@ pip install foxlogin
 Python 3.9+. Fully typed (`py.typed`). Sync (`FoxLogin`, backed by `httpx.Client`) and async
 (`AsyncFoxLogin`, backed by `httpx.AsyncClient`) clients.
 
+## Two entry points: frontend and server
+
+| Import | Runs in | Key | What it has |
+|---|---|---|---|
+| `foxlogin.frontend` | the end-user side (app, desktop, a server acting for one visitor) | publishable `pk_live_…` | `FoxLoginFrontend` / `AsyncFoxLoginFrontend`: sign-up (one call or in steps), sign-in (password, email code), password reset, the second step with a code (`verify_mfa`), tokens, profile, sign-out, region lookup |
+| `foxlogin.frontend.<feature>` | same | publishable | one feature each, see below |
+| `foxlogin.server` | your backend only | secret `sk_live_…` / organization `fk_live_…` | `FoxLoginServer` (Management API), `verify_token`, `require_fresh_auth` |
+
+Each feature is a module of functions that take the client as their first argument. A module
+is loaded only when it is imported, so an application that never imports `passkeys` never
+loads (or packages, with PyInstaller / Nuitka) the passkey code; `foxlogin.frontend` does not
+load `foxlogin.server` (PyJWT, cryptography) either. With the async client use the
+`a`-prefixed coroutine of the same name (`await passkeys.alist_passkeys(fox)`); the URL
+builders (`google_sign_in_url`, `oauth_sign_in_url`, `hosted_sign_in_url`) work with both.
+
+| Module | Functions |
+|---|---|
+| `foxlogin.frontend.social` | `google_sign_in_url`, `oauth_sign_in_url` (Microsoft, GitHub, Apple), `handle_redirect`, `exchange_google_code`, `complete_google_sign_up` |
+| `foxlogin.frontend.magic_link` | `send_magic_link`, `handle_magic_link_redirect`, `sign_in_with_magic_link` |
+| `foxlogin.frontend.passkeys` | `start_passkey_sign_in` / `finish_passkey_sign_in`, `start_passkey_registration` / `finish_passkey_registration`, `list_passkeys`, `rename_passkey`, `delete_passkey`, `start_passkey_mfa` / `finish_passkey_mfa` |
+| `foxlogin.frontend.mfa` | `setup_totp`, `enable_totp`, `disable_totp`, `setup_sms_mfa`, `enable_sms_mfa`, `send_mfa_sms_code`, `send_sms_mfa_code`, `remove_sms_mfa`, `step_up` |
+| `foxlogin.frontend.sms` | `send_sms_code`, `sign_in_with_sms` |
+| `foxlogin.frontend.hosted` | `hosted_sign_in_url`, `handle_hosted_redirect`, `exchange_hosted_code`, `hosted_sign_out_url` |
+| `foxlogin.frontend.invitations` | `lookup_invitation`, `accept_invitation` |
+
+`handle_redirect` in `foxlogin.frontend.social` handles provider returns only (it gives `None`
+for a magic link); magic links have `handle_magic_link_redirect`.
+
+```python
+# End-user side
+from foxlogin.frontend import FoxLoginFrontend
+from foxlogin.frontend.social import oauth_sign_in_url, handle_redirect
+
+fox = FoxLoginFrontend(publishable_key="pk_live_eu_...")
+fox.sign_in(email=email, password=password)
+url = oauth_sign_in_url(fox, provider="github", redirect_uri="https://your.app/auth/callback", state=state)
+# on /auth/callback:
+result = handle_redirect(fox, request_url, state=state)
+```
+
+```python
+# Backend
+import os
+from foxlogin.server import FoxLoginServer, verify_token
+
+claims = verify_token(bearer, application_id="app_...")
+fox = FoxLoginServer(secret_key=os.environ["FOXLOGIN_SECRET_KEY"])
+user = fox.users.get("app_...", claims["sub"])
+```
+
+`FoxLogin` / `AsyncFoxLogin` (`from foxlogin import FoxLogin`) remain: `FoxLoginFrontend` with
+every feature as a method, `fox.list_passkeys()` instead of `passkeys.list_passkeys(fox)`, and
+a `handle_redirect` that handles provider returns and magic links. The examples below use
+them; each method has the same-named function in the module above. `FoxLoginAdmin` is the same
+class as `FoxLoginServer`, and `from foxlogin import ...` keeps every earlier name (loaded on
+first use).
+
 ## Client: sign users in
 
 ```python

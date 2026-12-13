@@ -38,6 +38,18 @@ def region_of_token(token: str, prefix: str) -> Optional[str]:
     return match.group(1).upper() if match else None
 
 
+def google_start_url(
+    base_url: str, publishable_key: str, redirect_uri: str, state: Optional[str] = None, country: Optional[str] = None
+) -> str:
+    """Builds ``{base_url}/v1/oauth/google/start?...``; shared by both clients."""
+    query: Dict[str, str] = {"publishable_key": publishable_key, "redirect_uri": redirect_uri}
+    if state:
+        query["state"] = state
+    if country:
+        query["country"] = country
+    return f"{base_url}/v1/oauth/google/start?{urlencode(query)}"
+
+
 def oauth_sign_in_url(
     base_url: str,
     publishable_key: str,
