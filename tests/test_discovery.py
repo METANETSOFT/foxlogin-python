@@ -429,18 +429,18 @@ def test_verify_token_uses_the_documents_key_sets_and_issuer(clock, monkeypatch:
     state["etag"] = "v2"
     server._default_cache._cooldown = 0
     clock(31)  # the copy is older than the 30 s cooldown
-    assert verify_token(token, http_client=http)["sub"] == "usr_us_1"
+    assert verify_token(token, http_client=http, multi_app=True)["sub"] == "usr_us_1"
     assert any(c.url.host == "us-east.auth.foxlogin.app" for c in fake.calls)
     # The issuer is the document's: the default one is now refused, an explicit option wins.
     other = sign("https://api.foxlogin.app")
     with pytest.raises(FoxLoginError) as e:
-        verify_token(other, http_client=http)
+        verify_token(other, http_client=http, multi_app=True)
     assert e.value.code == "invalid_token"
-    assert verify_token(other, http_client=http, issuer="https://api.foxlogin.app")["sub"] == "usr_us_1"
+    assert verify_token(other, http_client=http, issuer="https://api.foxlogin.app", multi_app=True)["sub"] == "usr_us_1"
     # An unknown kid within 30 s of the last read does not read the document again.
     reads = len(fake.docs())
     stray = jwt.encode({"iss": "https://id.foxlogin.app", "sub": "u", "iat": now, "exp": now + 600}, private_key, algorithm="EdDSA", headers={"kid": "nobody"})
     with pytest.raises(FoxLoginError) as e:
-        verify_token(stray, http_client=http)
+        verify_token(stray, http_client=http, multi_app=True)
     assert e.value.code == "invalid_token"
     assert len(fake.docs()) == reads

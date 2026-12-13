@@ -40,7 +40,7 @@ def _sign(private_key, claims: dict, issuer: str = "https://api.foxlogin.app") -
 def test_verify_token_accepts_eddsa_tokens_from_the_key_set(keypair) -> None:
     private_key, keys = keypair
     token = _sign(private_key, {"rgn": "EU", "app": "app_1", "sid": "ses_1", "labels": {}})
-    claims = verify_token(token, keys=keys)
+    claims = verify_token(token, keys=keys, application_id="app_1")
     assert claims["sub"] == "usr_eu_1"
 
 
@@ -116,3 +116,35 @@ def test_verify_token_rejects_an_expired_token_outside_the_leeway(keypair) -> No
     with pytest.raises(FoxLoginError) as exc_info:
         verify_token(token, keys=keys)
     assert exc_info.value.code == "invalid_token"
+
+
+def test_verify_token_requires_application_id_by_default_and_rejects_cross_tenant_tokens(keypair) -> None:
+    # fox-operations#3960: every application in a region signs with the same key, so a token
+    # minted by one application must not verify for another by default.
+    private_key, keys = keypair
+    # A free account on the attacker's own application, with a spoofed admin label.
+    attacker_token = _sign(
+        private_key,
+        {"rgn": "EU", "app": "app_attacker", "aud": "app_attacker", "sid": "ses_1", "labels": {"role": "admin"}},
+    )
+    # No application_id and no multi_app opt-in: refused outright, not silently accepted.
+    with pytest.raises(FoxLoginError) as exc_info:
+        verify_token(attacker_token, keys=keys)
+    assert exc_info.value.code == "missing_application_id"
+    # The victim's backend checks its own application id: refused.
+    with pytest.raises(FoxLoginError) as exc_info:
+        verify_token(attacker_token, keys=keys, application_id="app_victim")
+    assert exc_info.value.code == "wrong_application"
+    # The attacker's own application accepts its own token (expected, not a vulnerability).
+    claims = verify_token(attacker_token, keys=keys, application_id="app_attacker")
+    assert claims["sub"] == "usr_eu_1"
+    # A legitimate internal multi-app backend may opt out explicitly and compare itself.
+    multi_app_claims = verify_token(attacker_token, keys=keys, multi_app=True)
+    assert multi_app_claims["aud"] == "app_attacker"
+    # A token signed before `aud` existed still verifies, falling back to `app`.
+    legacy_token = _sign(private_key, {"rgn": "EU", "app": "app_legacy", "sid": "ses_2", "labels": {}})
+    legacy = verify_token(legacy_token, keys=keys, application_id="app_legacy")
+    assert legacy["sub"] == "usr_eu_1"
+    with pytest.raises(FoxLoginError) as exc_info:
+        verify_token(legacy_token, keys=keys, application_id="app_other")
+    assert exc_info.value.code == "wrong_application"

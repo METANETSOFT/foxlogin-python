@@ -534,7 +534,7 @@ async def fox_login_auth(request: Request, call_next):
     header = request.headers.get("authorization", "")
     if header.startswith("Bearer "):
         try:
-            request.state.claims = verify_token(header.removeprefix("Bearer "))
+            request.state.claims = verify_token(header.removeprefix("Bearer "), application_id="app_...")
         except FoxLoginError as exc:
             raise HTTPException(status_code=401, detail=exc.code) from exc
     return await call_next(request)

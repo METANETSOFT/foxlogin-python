@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Security fix (fox-operations#3960): `application_id` is required by default
+
+Every application in a region signs session tokens with the same region key, so a valid
+signature alone never proved which application issued a token. Before this change,
+`verify_token()` only compared the token's application when a caller explicitly passed
+`application_id` — the default accepted *any* application's token. A free account could mint
+a token on its own application, set `labels: {"role": "admin"}` or a spoofed
+`email`/`email_verified`, and a victim backend that forgot to pass `application_id` would
+accept it: privilege escalation / account takeover across tenants. Fox Login's own servers
+were not affected.
+
+- **Breaking:** `verify_token()` now raises `FoxLoginError(code="missing_application_id")`
+  (401) by default unless the caller passes `application_id` (recommended) or explicitly
+  opts out with `multi_app=True` for a backend that deliberately serves more than one of its
+  own applications and checks `claims["app"]`/`claims["aud"]` itself.
+- New `SessionClaims["aud"]` (optional): the application a token was issued for.
+  `verify_token` compares `aud`, falling back to the legacy `app` claim for tokens signed
+  before this change.
+- Migration: pass `application_id="<your app id>"` to every `verify_token()` call (or
+  `multi_app=True` if you intentionally verify tokens from more than one of your own
+  applications and check the audience yourself).
+
 ### Flexible sign-in identifiers
 
 Accounts sign in with an email address, a phone number (E.164) or a username; email may be

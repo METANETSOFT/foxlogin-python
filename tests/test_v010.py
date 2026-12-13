@@ -90,22 +90,22 @@ def test_the_key_is_picked_by_kid_from_a_set_with_both_algorithms() -> None:
     ml, ml_jwk = ml_key_from_fixture()
     keys = {"keys": [jwk_a, ml_jwk, jwk_b]}
 
-    assert verify_token(ed_token(ed_a, "tr-v1"), keys=keys)["sub"] == "usr_tr_1"
-    assert verify_token(ed_token(ed_b, "tr-v2"), keys=keys)["sub"] == "usr_tr_1"
+    assert verify_token(ed_token(ed_a, "tr-v1"), keys=keys, multi_app=True)["sub"] == "usr_tr_1"
+    assert verify_token(ed_token(ed_b, "tr-v2"), keys=keys, multi_app=True)["sub"] == "usr_tr_1"
     got = verify_token(ml_token(ml, ml_jwk["kid"], amr=["passkey"]), keys=keys, application_id="app_1")
     assert got["amr"] == ["passkey"]
 
     # Signed by one key, named another: refused, never "try them all".
     with pytest.raises(FoxLoginError) as e:
-        verify_token(ed_token(ed_a, "tr-v2"), keys=keys)
+        verify_token(ed_token(ed_a, "tr-v2"), keys=keys, multi_app=True)
     assert code_of(e) == "invalid_token" and "does not verify" in e.value.message
     with pytest.raises(FoxLoginError) as e:
-        verify_token(ed_token(ed_a, "unknown"), keys=keys)
+        verify_token(ed_token(ed_a, "unknown"), keys=keys, multi_app=True)
     assert code_of(e) == "invalid_token"
     # No kid at all is refused, also with a single key in the set.
     no_kid = jwt.encode(claims(), ed_a, algorithm="EdDSA")
     with pytest.raises(FoxLoginError) as e:
-        verify_token(no_kid, keys={"keys": [jwk_a]})
+        verify_token(no_kid, keys={"keys": [jwk_a]}, multi_app=True)
     assert "kid" in e.value.message
     with pytest.raises(FoxLoginError) as e:
         verify_token(ed_token(ed_a, "tr-v1"), keys=keys, application_id="app_other")
@@ -149,7 +149,7 @@ def test_ml_dsa_44_tokens_have_their_claims_checked_like_eddsa_ones() -> None:
     keys = {"keys": [ml_jwk]}
     kid = ml_jwk["kid"]
     now = int(time.time())
-    assert verify_token(ml_token(ml, kid, exp=now - 30), keys=keys)["sub"] == "usr_tr_1"  # inside the leeway
+    assert verify_token(ml_token(ml, kid, exp=now - 30), keys=keys, multi_app=True)["sub"] == "usr_tr_1"  # inside the leeway
     for extra, text in (
         ({"exp": now - 120}, "expired"),
         ({"iss": "https://evil.example"}, "not issued"),
@@ -223,7 +223,7 @@ def test_ml_dsa_44_fails_closed_when_cryptography_has_no_ml_dsa(monkeypatch) -> 
     assert code_of(e) == "invalid_token" and "ML-DSA-44" in e.value.message
     # EdDSA is not affected.
     ed, ed_jwk = ed_key("tr-v1")
-    assert verify_token(ed_token(ed, "tr-v1"), keys={"keys": [ed_jwk]})["sub"] == "usr_tr_1"
+    assert verify_token(ed_token(ed, "tr-v1"), keys={"keys": [ed_jwk]}, multi_app=True)["sub"] == "usr_tr_1"
 
 
 def test_the_remote_key_set_is_cached_and_fetched_again_once_for_a_new_kid(monkeypatch) -> None:
@@ -237,22 +237,22 @@ def test_the_remote_key_set_is_cached_and_fetched_again_once_for_a_new_kid(monke
     monkeypatch.setattr(server_module.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(server_module, "_default_cache", server_module._JWKSCache())
 
-    assert verify_token(ed_token(ed1, "tr-v1"), http_client=http)["sub"] == "usr_tr_1"
-    assert verify_token(ed_token(ed1, "tr-v1"), http_client=http)["sub"] == "usr_tr_1"
+    assert verify_token(ed_token(ed1, "tr-v1"), http_client=http, multi_app=True)["sub"] == "usr_tr_1"
+    assert verify_token(ed_token(ed1, "tr-v1"), http_client=http, multi_app=True)["sub"] == "usr_tr_1"
     assert len(calls) == 1  # cached
 
     # The key rotates: a new kid appears. Inside the cooldown the set is not asked again.
     published = {"keys": [jwk1, jwk2, ml_jwk]}
     with pytest.raises(FoxLoginError):
-        verify_token(ed_token(ed2, "tr-v2"), http_client=http)
+        verify_token(ed_token(ed2, "tr-v2"), http_client=http, multi_app=True)
     assert len(calls) == 1
     clock[0] += 31
-    assert verify_token(ed_token(ed2, "tr-v2"), http_client=http)["sub"] == "usr_tr_1"
+    assert verify_token(ed_token(ed2, "tr-v2"), http_client=http, multi_app=True)["sub"] == "usr_tr_1"
     assert len(calls) == 2
-    assert verify_token(ml_token(ml, ml_jwk["kid"]), http_client=http)["sub"] == "usr_tr_1"
+    assert verify_token(ml_token(ml, ml_jwk["kid"]), http_client=http, multi_app=True)["sub"] == "usr_tr_1"
     assert len(calls) == 2
     clock[0] += 3601  # the cache expires after an hour
-    assert verify_token(ed_token(ed1, "tr-v1"), http_client=http)["sub"] == "usr_tr_1"
+    assert verify_token(ed_token(ed1, "tr-v1"), http_client=http, multi_app=True)["sub"] == "usr_tr_1"
     assert len(calls) == 3
 
 

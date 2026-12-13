@@ -553,7 +553,7 @@ def test_verify_token_rejects_a_requirements_token() -> None:
 
 def test_verify_token_reads_the_identifier_claims_and_an_empty_req() -> None:
     token, keys = _token({"req": [], "phone_number": "+905321234567", "phone_number_verified": True, "preferred_username": "ece_k"})
-    claims = verify_token(token, keys=keys)
+    claims = verify_token(token, keys=keys, application_id="app_1")
     assert claims["phone_number"] == "+905321234567" and claims["preferred_username"] == "ece_k"
     assert "email" not in claims
 

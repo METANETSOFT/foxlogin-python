@@ -190,6 +190,9 @@ class SessionClaims(TypedDict):
     sub: str
     rgn: Region
     app: str
+    aud: NotRequired[str]
+    """The application this token was issued for (= ``app``). Absent in tokens signed
+    before fox-operations#3960; :func:`verify_token` falls back to ``app`` in that case."""
     sid: str
     labels: Labels
     """Each value is a string or a list of strings."""

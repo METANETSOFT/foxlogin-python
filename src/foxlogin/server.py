@@ -293,6 +293,7 @@ def verify_token(
     *,
     jwks_url: Optional[str] = None,
     application_id: Optional[str] = None,
+    multi_app: bool = False,
     keys: Any = None,
     http_client: Optional[httpx.Client] = None,
     issuer: Optional[str] = None,
@@ -308,8 +309,17 @@ def verify_token(
     published with: EdDSA (Ed25519), or ML-DSA-44 (FIPS 204, RFC 9964) for
     applications whose ``token_alg`` says so. A token cannot choose its own
     algorithm; ``none``, ``HS256``, ``RS256`` and everything else is refused.
-    Then issuer, expiry (60 second leeway) and, optionally, the application
-    (``application_id``) are checked.
+    Then issuer, expiry (60 second leeway) and the application are checked.
+
+    Every application in a region signs with the same region key, so a good
+    signature alone never says which application issued the token
+    (fox-operations#3960). ``application_id`` is therefore required by
+    default: pass it to compare against the token's ``aud`` claim (falling
+    back to the legacy ``app`` claim for tokens signed before ``aud``
+    existed), or pass ``multi_app=True`` to explicitly opt out for a backend
+    that deliberately serves more than one of your own applications and
+    compares ``claims["app"]``/``claims["aud"]`` itself right after
+    verifying. Without either, verification raises ``missing_application_id``.
 
     ML-DSA-44 needs a ``cryptography`` release with ML-DSA (see
     :func:`ml_dsa_44_available`); without it such a token is refused with
@@ -388,11 +398,17 @@ def verify_token(
     except Exception as cause:  # noqa: BLE001
         raise _invalid(str(cause) or "Invalid token.") from cause
 
-    if application_id is not None and claims.get("app") != application_id:
+    if application_id is not None and claims.get("aud", claims.get("app")) != application_id:
         raise FoxLoginError(
             status=401,
             code="wrong_application",
             message="The token belongs to another application.",
+        )
+    elif application_id is None and not multi_app:
+        raise FoxLoginError(
+            status=401,
+            code="missing_application_id",
+            message="Pass application_id (or multi_app=True if this backend deliberately serves more than one of your applications).",
         )
 
     req = claims.get("req")

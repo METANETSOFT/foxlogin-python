@@ -49,7 +49,7 @@ def decode_all(labels: Dict[str, Any]):
     user = fox.sign_in(email="a@b.com", password="pw")["user"]
     info = fox.lookup_invitation(token="fit_eu_Q9x")
     token, keys = token_with(labels)
-    claims = verify_token(token, keys=keys)
+    claims = verify_token(token, keys=keys, multi_app=True)
     return user, info, claims
 
 

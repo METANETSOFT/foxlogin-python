@@ -128,5 +128,5 @@ def test_verify_token_reads_the_document_from_the_env_root(monkeypatch: pytest.M
         algorithm="EdDSA",
         headers={"kid": "env-v1"},
     )
-    assert verify_token(token, http_client=fake.client())["sub"] == "usr_eu_1"
+    assert verify_token(token, http_client=fake.client(), multi_app=True)["sub"] == "usr_eu_1"
     assert [c.url.host for c in fake.docs()] == ["api-env.foxlogin.app"]
