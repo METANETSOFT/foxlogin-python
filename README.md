@@ -150,11 +150,15 @@ for `profile["phone"]`, status 0) before sending a malformed email or phone.
 
 ```python
 me = fox.get_profile()
-fox.update_profile(name="Ece", profile={"username": "ece"})  # only "user can edit" fields
+fox.update_profile(name="Ece", profile={"company": "Anka"})  # only "user can edit" fields
 ```
 
 `None` removes a value (unless the field is required); leave an argument out to keep it.
 Errors: `field_not_editable`, `missing_field`, `invalid_field` (400), `field_taken` (409).
+Email, phone and username are refused here with `409 identifier_change_2fa_required`
+(`foxlogin.errors.IDENTIFIER_CHANGE_2FA_REQUIRED`); `details`: `field` (`email`, `phone`,
+`username`), `factors` (the strong factors the account has; empty: set one up first) and
+`steps` (`["factor", "new_code"]`). Change them with the identifier calls below.
 
 The same API is available as `asyncio`:
 
@@ -386,18 +390,24 @@ something is still owed. A second-factor step that ends in requirements (`verify
 
 ```python
 from foxlogin.frontend.identifiers import (
-    list_identifiers, start_identifier_change, submit_identifier_change_old_code,
+    list_identifiers, start_identifier_change,
     submit_identifier_change_factor, confirm_identifier_change,
 )
 
 ids = list_identifiers(fox)          # {"identifiers": [...], "factors": {...}, "frozen": False}
 change = start_identifier_change(fox, action="change", kind="email",
                                  identifier_id=ids["identifiers"][0]["id"], value="new@anka.com.tr")
-# change["steps"]: old_code (sent to the current value), factor, new_code
-submit_identifier_change_old_code(fox, change_id=change["id"], code=old_code)
+# change["steps"]: factor, then new_code (sent to the new value once the factor is done)
 submit_identifier_change_factor(fox, change_id=change["id"], totp=app_code)   # or recovery_code=, passkey
 confirm_identifier_change(fox, change_id=change["id"], code=new_code)        # {"user", "identifiers"}
 ```
+
+Email and phone: `factor` (authenticator app, passkey or recovery code; SMS and email codes
+never count), then `new_code`. Deleting any identifier, or a username: `factor` only. No code
+goes to the old value. The first email/phone of an account with no verified channel, or a kind
+the application requires and the account lacks, needs only `new_code`. No strong factor
+enrolled: `403 strong_factor_required`. `submit_identifier_change_old_code` is deprecated
+(`DeprecationWarning`): only changes started before 2026-12-15 carry a legacy `old_code` step.
 
 `FoxLogin` has the same calls as methods (`fox.list_identifiers()`, ...), plus
 `resend_identifier_change_code`, `cancel_identifier_change`, `start_identifier_change_passkey`,
@@ -493,6 +503,7 @@ admin.invitations.resend("app_...", inv["id"])
 admin.users.create("app_...", phone="+905321234567", phone_verified=True, country="TR")
 admin.users.list("app_...", email_verified=False)     # also phone_verified=False, q=, label=, ...
 admin.users.update("app_...", user_id, name="Ece")    # email/phone/username: 409 identifier_change_required
+# The application owner changes identifiers directly (no codes, no second factor):
 admin.users.list_identifiers("app_...", user_id)
 admin.users.add_identifier("app_...", user_id, kind="email", value="ece@anka.com.tr")  # starts unverified
 admin.users.update_identifier("app_...", user_id, identifier_id, primary=True)

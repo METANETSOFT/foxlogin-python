@@ -611,7 +611,9 @@ class _Users:
         """Changes a user's ``name``, ``profile`` and other settings
         (``PATCH``; only the keys given are sent). Email, phone and username
         are no longer changed here (``409 identifier_change_required``): use
-        the identifier calls (:meth:`add_identifier`, ...)."""
+        the identifier calls (:meth:`add_identifier`, ...), which change them
+        directly (no codes, no second factor). End users changing their own
+        identifiers get ``identifier_change_2fa_required`` instead."""
         return self._admin._call("PATCH", _user(app_id, user_id), dict(fields))
 
     def set_labels(self, app_id: str, user_id: str, labels: Labels) -> User:

@@ -66,7 +66,14 @@ REQUIREMENTS_PENDING = "requirements_pending"
 IDENTIFIER_TAKEN = "identifier_taken"
 """409: another account uses (or holds) the value."""
 IDENTIFIER_CHANGE_REQUIRED = "identifier_change_required"
-"""409: email, phone and username change through the identifier calls, not the profile."""
+"""409 (Management API, ``users.update``): email, phone and username change
+through the ``users.*_identifier`` calls (no codes, no 2FA), not the user update."""
+IDENTIFIER_CHANGE_2FA_REQUIRED = "identifier_change_2fa_required"
+"""409 (end user, ``update_profile``): email, phone and username change through
+the identifier change calls with a strong second factor. ``details``:
+``field`` (``email``, ``phone``, ``username``), ``factors`` (the strong factors
+the account has, e.g. ``totp``, ``passkey``, ``recovery_code``; empty: set one
+up first) and ``steps`` (``["factor", "new_code"]``)."""
 LAST_IDENTIFIER = "last_identifier"
 """409: an account keeps at least one identifier."""
 REQUIRED_IDENTIFIER = "required_identifier"
@@ -93,6 +100,7 @@ IDENTIFIER_ERROR_CODES = frozenset(
         REQUIREMENTS_PENDING,
         IDENTIFIER_TAKEN,
         IDENTIFIER_CHANGE_REQUIRED,
+        IDENTIFIER_CHANGE_2FA_REQUIRED,
         LAST_IDENTIFIER,
         REQUIRED_IDENTIFIER,
         IDENTIFIERS_FROZEN,

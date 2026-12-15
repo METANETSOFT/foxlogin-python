@@ -910,7 +910,12 @@ class FoxLoginFrontend:
         removes a value unless the field is required; leave an argument out to
         keep it. Errors: ``field_not_editable``, ``missing_field``,
         ``invalid_field`` (400), ``field_taken`` (409), see
-        ``details["field"]``; ``signed_out`` (401) when nobody is signed in."""
+        ``details["field"]``; ``signed_out`` (401) when nobody is signed in.
+        Email, phone and username are not changed here: the server answers
+        ``409 identifier_change_2fa_required`` with ``details`` ``field``,
+        ``factors`` (the strong factors the account has; empty: set one up
+        first) and ``steps`` (``["factor", "new_code"]``); use
+        :mod:`foxlogin.frontend.identifiers`."""
         body: Dict[str, Any] = {}
         if not isinstance(name, Unset):
             body["name"] = name

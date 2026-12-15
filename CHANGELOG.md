@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Identifier changes need a strong second factor, not a code to the old value
+
+- New error code `foxlogin.errors.IDENTIFIER_CHANGE_2FA_REQUIRED`
+  (`identifier_change_2fa_required`): `update_profile` that would change email, phone or
+  username now raises `409 identifier_change_2fa_required` (was `identifier_change_required`)
+  with `details` `field`, `factors` (strong factors the account has; empty: set one up first)
+  and `steps` (`["factor", "new_code"]`). `identifier_change_required` stays the Management API
+  code (`users.update`); the application owner changes identifiers directly with
+  `users.add_identifier` / `update_identifier` / `delete_identifier` (no codes, no 2FA).
+- Identifier changes run `factor` then `new_code` (email, phone) or `factor` only (delete,
+  username); no code is sent to the old value.
+- **Deprecated:** `submit_identifier_change_old_code` (and the async / `FoxLogin` methods) now
+  emit a `DeprecationWarning`. They keep working: only changes started before 2026-12-15 carry
+  a legacy `old_code` step.
+
 ### Security fix (fox-operations#3960): `application_id` is required by default
 
 Every application in a region signs session tokens with the same region key, so a valid
