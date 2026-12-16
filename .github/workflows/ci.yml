@@ -1,5 +1,10 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+    branches: [main, staging]
+  pull_request:
+    branches: [main, staging]
+  workflow_dispatch:
 jobs:
   test:
     # ubuntu-latest (26.04) has no Python 3.9 build for setup-python; 24.04 has all four.
