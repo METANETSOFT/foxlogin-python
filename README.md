@@ -553,6 +553,84 @@ async def fox_login_auth(request: Request, call_next):
     return await call_next(request)
 ```
 
+## Web frameworks: Django, FastAPI / Starlette, Flask
+
+Each framework has its own module and extra. `import foxlogin` never imports a framework, and
+the extra only installs that framework:
+
+```sh
+pip install "foxlogin[django]"     # foxlogin.django (+ foxlogin.django.rest_framework)
+pip install "foxlogin[fastapi]"    # foxlogin.fastapi (and foxlogin.starlette)
+pip install "foxlogin[starlette]"  # foxlogin.starlette
+pip install "foxlogin[flask]"      # foxlogin.flask
+```
+
+All of them read the token from `Authorization: Bearer <token>`, else from the `foxlogin_token`
+cookie (`cookie_name=` another one, `cookie_name=False` the header only), verify it with
+`verify_token` and take its options (`application_id=` is required, or `multi_app=True`), plus
+`roles=["admin"]`: the token's `labels["role"]` (a string or a list; `role_label=` another
+label) must hold one of them. Answers: 401 `{"error": {"code": "signed_out" | "invalid_token" |
+"wrong_application", "message"}}`, 403 `forbidden` without the role, 403 `requirements_pending`.
+
+**Django** (sync and async views):
+
+```python
+# settings.py
+FOXLOGIN = {"APPLICATION_ID": "app_..."}
+MIDDLEWARE = [..., "foxlogin.django.FoxLoginMiddleware"]  # optional: request.fox_user on every request
+
+# views.py
+from foxlogin.django import require_auth, optional_auth
+
+@require_auth
+def me(request):
+    return JsonResponse({"id": request.fox_user["sub"]})
+
+@require_auth(roles=["admin"])
+def admin_only(request): ...
+```
+
+Django REST framework: `"DEFAULT_AUTHENTICATION_CLASSES":
+["foxlogin.django.rest_framework.FoxLoginAuthentication"]`, then `request.user.id` and
+`request.auth` (the claims); `permission_classes = [IsAuthenticated, has_roles("admin")]`.
+
+**FastAPI** (and `FoxLoginMiddleware` from `foxlogin.starlette` for plain Starlette):
+
+```python
+from fastapi import Depends, FastAPI
+from foxlogin.fastapi import add_error_handler, require_auth, optional_auth
+
+app = FastAPI()
+add_error_handler(app)  # {"error": {...}} instead of FastAPI's {"detail": ...}
+signed_in = require_auth(application_id="app_...")
+admin = require_auth(application_id="app_...", roles=["admin"])
+
+@app.get("/api/me")
+async def me(user: dict = Depends(signed_in)):
+    return {"id": user["sub"]}
+
+# Starlette: Middleware(FoxLoginMiddleware, application_id="app_...", required=True)
+#            then request.state.fox_user
+```
+
+**Flask** (options from `app.config["FOXLOGIN_<NAME>"]` unless given):
+
+```python
+from flask import g
+from foxlogin.flask import require_auth
+
+app.config["FOXLOGIN_APPLICATION_ID"] = "app_..."
+
+@app.get("/api/me")
+@require_auth
+def me():
+    return {"id": g.fox_user["sub"]}
+
+@app.post("/api/admin")
+@require_auth(roles=["admin"])
+def admin(): ...
+```
+
 ## Hosts and paths: the discovery document
 
 The SDK does not hard-code where Fox Login's servers are. On first use it reads the

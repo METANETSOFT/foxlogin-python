@@ -26,6 +26,20 @@
   emit a `DeprecationWarning`. They keep working: only changes started before 2026-12-15 carry
   a legacy `old_code` step.
 
+### Web framework integrations (Django, FastAPI / Starlette, Flask)
+
+- New optional modules, each importing its framework only when you import it:
+  `foxlogin.django` (`FoxLoginMiddleware`, `require_auth` / `optional_auth` view decorators,
+  settings in `FOXLOGIN`), `foxlogin.django.rest_framework` (`FoxLoginAuthentication`,
+  `has_roles(...)`), `foxlogin.fastapi` (`require_auth` / `optional_auth` dependencies,
+  `add_error_handler`), `foxlogin.starlette` (`FoxLoginMiddleware`, ASGI) and
+  `foxlogin.flask` (`require_auth` / `optional_auth` decorators, `FOXLOGIN_*` config).
+- Extras `foxlogin[django]`, `foxlogin[fastapi]`, `foxlogin[starlette]`, `foxlogin[flask]`
+  install only that framework; `import foxlogin` and the base install stay framework-free.
+- Same behaviour as `foxlogin/express` & co. in the JS SDK: token from `Authorization: Bearer`,
+  else the `foxlogin_token` cookie; 401 `{"error": {"code", "message"}}` without a valid token;
+  new `roles=` option (the token's `labels["role"]`) answers 403 `forbidden`.
+
 ### Security fix (fox-operations#3960): `application_id` is required by default
 
 Every application in a region signs session tokens with the same region key, so a valid

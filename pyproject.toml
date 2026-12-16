@@ -29,9 +29,21 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Framework integrations: each extra only adds its framework; `import foxlogin` never imports one.
+django = ["Django>=3.2"]
+fastapi = ["fastapi>=0.95"]
+starlette = ["starlette>=0.26"]
+flask = ["Flask>=2.2"]
 dev = [
   "pytest>=7",
   "pytest-asyncio>=0.21",
+]
+# The framework test suites (tests/frameworks/); skipped when a framework is missing.
+frameworks = [
+  "Django>=3.2",
+  "djangorestframework>=3.14",
+  "fastapi>=0.95",
+  "Flask>=2.2",
 ]
 
 [project.urls]
