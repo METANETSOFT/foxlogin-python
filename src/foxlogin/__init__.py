@@ -138,7 +138,7 @@ _LAZY.update({name: "types" for name in (
     "UserInvitation",
 )})
 
-__version__ = "0.11.0b2"
+__version__ = "0.12.0"
 
 __all__ = [
     "__version__",

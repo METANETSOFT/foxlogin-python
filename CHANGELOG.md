@@ -1,6 +1,29 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 — 16 December 2026
+
+Stable release of SDK contract 0.11 plus everything below. In short:
+
+- **Security (breaking):** `verify_token()` requires `application_id` by default (fox-operations#3960); opt out only for
+  deliberate multi-application backends.
+- **Flexible sign-in identifiers:** email, phone (E.164) or username; email may be absent;
+  sign-ins may answer `requirements`; identifier management and new error codes.
+- **Identifier changes** need a strong second factor (`identifier_change_2fa_required`); the
+  `old_code` step is deprecated.
+- **Guest sign-up removed:** guests are ordinary username accounts your server creates.
+- **`applications.update()`** carries every application setting, including the security settings.
+- **Framework integrations:** Django, FastAPI / Starlette and Flask, as opt-in modules.
+- **Region from new user ids:** user ids that name the server that made them (`usr_eu1_…`,
+  `usr_tr2_…`) route to that server's region, like the older `usr_eu_…` ids.
+- **Releases:** a merge to `main` tags `v<version>` and publishes the GitHub Release
+  automatically; work lands on the `staging` branch first.
+
+### User ids with a server number
+
+- The region of a signed-in account is read from its user id when neither the user's `region`
+  nor the token's `rgn` claim names it. Ids now carry the number of the server that created
+  the user (`usr_eu1_…`); both `usr_eu1_…` and the older `usr_eu_…` give `EU`. Malformed
+  numbers (`usr_eu0_…`, `usr_eu01_…`) name no region.
 
 ### Application update carries every setting
 
