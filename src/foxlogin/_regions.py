@@ -338,14 +338,15 @@ def rgn_of_token(token: str) -> Optional[str]:
 def account_region(user: Mapping[str, Any], access_token: str) -> Optional[str]:
     """The region the signed-in account lives in: the user's ``region``, else
     the ``rgn`` claim of the access token, else the region in the user id
-    (``usr_tr_…``). ``None`` when none names one."""
+    (``usr_tr_…``, or ``usr_eu1_…`` with the number of the server that made
+    it). ``None`` when none names one."""
     region = user.get("region")
     if isinstance(region, str) and region.strip():
         return region.upper()
     rgn = rgn_of_token(access_token)
     if rgn:
         return rgn
-    m = re.match(r"^usr_([a-z]{2})_", str(user.get("id") or ""))
+    m = re.match(r"^usr_([a-z]{2})(?:[1-9][0-9]*)?_", str(user.get("id") or ""))
     return m.group(1).upper() if m else None
 
 

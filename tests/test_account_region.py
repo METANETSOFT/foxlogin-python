@@ -280,3 +280,15 @@ async def test_async_a_tr_account_uses_tr_for_every_call_after_sign_in_and_follo
     await fox2.step_up(password="pw")
     await fox2.setup_totp()
     assert moved.signed_in_hosts() == [EU, TR, TR]
+
+
+def test_region_from_user_id_with_server_number() -> None:
+    """User ids name the server that made them (``usr_eu1_…``); older ids name
+    the region only (``usr_eu_…``). Both give the region."""
+    from foxlogin._regions import account_region
+
+    assert account_region({"id": "usr_eu1_k3j9ab"}, "") == "EU"
+    assert account_region({"id": "usr_tr12_k3j9ab"}, "") == "TR"
+    assert account_region({"id": "usr_eu_k3j9ab"}, "") == "EU"
+    for bad in ("usr_eu0_k3j9", "usr_eu01_k3j9", "usr_1eu_k3j9", "app_eu1_x", "usr_eu1"):
+        assert account_region({"id": bad}, "") is None, bad
