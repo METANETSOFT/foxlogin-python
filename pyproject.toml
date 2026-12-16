@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "foxlogin"
-version = "0.9.0"
+version = "0.12.0"
 description = "Fox Login SDK for Python: sign-up, sign-in, sessions, token verification and the Management API. User data stays in its own region (EU, TR)."
 readme = "README.md"
 license = { text = "MIT" }
@@ -29,9 +29,21 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Framework integrations: each extra only adds its framework; `import foxlogin` never imports one.
+django = ["Django>=3.2"]
+fastapi = ["fastapi>=0.95"]
+starlette = ["starlette>=0.26"]
+flask = ["Flask>=2.2"]
 dev = [
   "pytest>=7",
   "pytest-asyncio>=0.21",
+]
+# The framework test suites (tests/frameworks/); skipped when a framework is missing.
+frameworks = [
+  "Django>=3.2",
+  "djangorestframework>=3.14",
+  "fastapi>=0.95",
+  "Flask>=2.2",
 ]
 
 [project.urls]

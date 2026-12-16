@@ -7,14 +7,15 @@ faster, clearer error.
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Optional, Tuple
 
-__all__ = ["is_valid_email", "normalize_phone", "is_valid_phone", "is_valid_username"]
+__all__ = ["is_valid_email", "normalize_phone", "is_valid_phone", "is_valid_username", "identifier_kind"]
 
 _EMAIL_RE = re.compile(r"[^\s@]+@[^\s@.][^\s@]*\.[^\s@.]+")
 _PHONE_STRIP_RE = re.compile(r"[\s\-()]")
 _PHONE_RE = re.compile(r"\+[1-9][0-9]{6,14}")
 _USERNAME_RE = re.compile(r"[A-Za-z0-9_.-]{3,32}")
+_BOX_STRIP_RE = re.compile(r"[\s\-().]")
 
 
 def is_valid_email(email: str) -> bool:
@@ -84,3 +85,38 @@ def is_valid_username(username: str) -> bool:
     False
     """
     return _USERNAME_RE.fullmatch(username.strip()) is not None
+
+
+def identifier_kind(typed: str, default_calling_code: Optional[str] = None) -> Tuple[str, str]:
+    """How Fox Login reads a single sign-in box: ``(kind, value)`` with kind
+    ``"email"``, ``"phone"`` or ``"username"``.
+
+    Trimmed; with an ``@`` it is an email address. Without spaces, dashes,
+    brackets and dots, a leading ``+`` and digits make a phone number. With
+    the application's ``default_calling_code`` (``identifiers`` of
+    :meth:`get_app_config`), a national number (6+ digits, a leading ``0``
+    dropped, ``00`` meaning ``+``) becomes ``+<code><number>``. Anything else
+    is a username, so numeric usernames stay usernames when the application
+    sets no calling code.
+
+    >>> identifier_kind("ayse@anka.com.tr")
+    ('email', 'ayse@anka.com.tr')
+    >>> identifier_kind("+90 532 123 45 67")
+    ('phone', '+905321234567')
+    >>> identifier_kind("0532 123 45 67", "90")
+    ('phone', '+905321234567')
+    >>> identifier_kind("ece_k")
+    ('username', 'ece_k')
+    """
+    t = typed.strip()
+    if "@" in t:
+        return "email", t
+    compact = _BOX_STRIP_RE.sub("", t)
+    if compact.startswith("+") and len(compact) > 1 and compact[1:].isascii() and compact[1:].isdigit():
+        return "phone", compact
+    if default_calling_code and len(compact) >= 6 and compact.isascii() and compact.isdigit():
+        if compact.startswith("00"):
+            return "phone", "+" + compact[2:]
+        national = compact[1:] if compact.startswith("0") else compact
+        return "phone", f"+{default_calling_code}{national}"
+    return "username", t
