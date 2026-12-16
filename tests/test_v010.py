@@ -857,4 +857,4 @@ def test_admin_users_batch_passkeys_invitations_and_providers() -> None:
 
 
 def test_version_is_a_pre_release() -> None:
-    assert foxlogin.__version__ == "0.12.0"
+    assert foxlogin.__version__ == "1.12.0"
