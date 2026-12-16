@@ -201,6 +201,33 @@ def test_applications_update_patches_sign_in_username() -> None:
     assert request_json(call) == {"sign_in": {"username": True}}
 
 
+def test_applications_update_sends_every_security_setting() -> None:
+    admin, calls = _admin({"/v1/applications/app_1": {"body": {"id": "app_1"}}})
+    admin.applications.update(
+        "app_1",
+        password={"min_length": 12, "require_symbol": True, "leaked_check": True},
+        lockout={"enabled": True, "max_attempts": 5, "window_minutes": 15, "lock_minutes": 30},
+        session={"lifetime_minutes": 1440, "idle_timeout_minutes": None},
+        block_disposable_email=False,
+        allowed_origins=[],
+        mfa={"policy": "required"},
+        captcha={"enabled": True},
+        hosted={"theme": "dark"},
+    )
+    assert request_json(calls[0]) == {
+        "password": {"min_length": 12, "require_symbol": True, "leaked_check": True},
+        "lockout": {"enabled": True, "max_attempts": 5, "window_minutes": 15, "lock_minutes": 30},
+        "session": {"lifetime_minutes": 1440, "idle_timeout_minutes": None},
+        "block_disposable_email": False,
+        "allowed_origins": [],
+        "mfa": {"policy": "required"},
+        "captcha": {"enabled": True},
+        "hosted": {"theme": "dark"},
+    }
+    admin.applications.update("app_1")
+    assert request_json(calls[1]) == {}
+
+
 def test_applications_update_username_field_off_passes_through() -> None:
     admin, _calls = _admin(
         {

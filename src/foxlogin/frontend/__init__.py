@@ -7,7 +7,7 @@
     fox.sign_in(email=email, password=password)
 
 :class:`FoxLoginFrontend` (and :class:`AsyncFoxLoginFrontend`) has sign-up
-(one call or in steps, with an email, a phone or a username; guests), password
+(one call or in steps, with an email, a phone or a username), password
 and code sign-in, password reset, the second sign-in step with a code
 (``verify_mfa``), requirements (``complete_requirements``), tokens and
 refresh, profile, sign-out, region lookup and the discovery document. Every other feature is its

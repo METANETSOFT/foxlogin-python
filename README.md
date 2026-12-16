@@ -336,8 +336,7 @@ off answers `method_disabled` (403).
 
 Users sign in with an email address, a phone number (E.164) or a username; an account may
 have no email (`user["email"] is None`). `app["identifiers"]` says which kinds the application
-takes (`"email"`, `"phone"`, `"username"`: `off` / `optional` / `required`), whether it takes
-guests (`guest`) and the calling code a national number gets (`default_calling_code`).
+takes (`"email"`, `"phone"`, `"username"`: `off` / `optional` / `required`) and the calling code a national number gets (`default_calling_code`).
 
 ```python
 # Sign-up with any of them (at least one). Email or phone: a code goes there.
@@ -345,8 +344,9 @@ fox.sign_up(phone="+905321234567", password=pw, country="TR")   # {"status": "ve
 fox.verify_sign_up(phone="+905321234567", code=code)
 # Username only: no code, signed in at once.
 fox.sign_up(username="ece_k", password=pw, country="TR")         # {"status": "signed_in", "user": {...}}
-# Guests (Pro and higher, when the application turns them on; else 403 guest_disabled):
-fox.sign_up_as_guest(country="TR")                                # username "guest-…"
+# Guests: no client-side guest sign-up. Your server creates a username account
+# (server.users.create(app_id, username=..., password=..., country=...)), then:
+fox.sign_in(identifier="player_42", password=pw)
 
 # One sign-in box: email, phone or username, read like Fox Login reads it.
 fox.sign_in(identifier=typed, password=pw)                        # email=... keeps working
@@ -491,6 +491,8 @@ admin.invitations.resend("app_...", inv["id"])
 
 # Users with an email, a phone and/or a username (at least one):
 admin.users.create("app_...", phone="+905321234567", phone_verified=True, country="TR")
+# A guest account: username, password and country only (no email or phone):
+admin.users.create("app_...", username="player_42", password=pw, country="TR")
 admin.users.list("app_...", email_verified=False)     # also phone_verified=False, q=, label=, ...
 admin.users.update("app_...", user_id, name="Ece")    # email/phone/username: 409 identifier_change_required
 admin.users.list_identifiers("app_...", user_id)
@@ -594,8 +596,7 @@ Every failure raises `FoxLoginError` with `status`, `code` (`invalid_credentials
 `foxlogin.errors` has constants for the identifier codes: `STRONG_FACTOR_REQUIRED` (403),
 `LINK_STALE` (410), `REQUIREMENTS_PENDING` (403), `IDENTIFIER_TAKEN`,
 `IDENTIFIER_CHANGE_REQUIRED`, `LAST_IDENTIFIER`, `REQUIRED_IDENTIFIER` (409),
-`IDENTIFIERS_FROZEN` (423), `LABELS_NOT_ALLOWED`, `MISSING_IDENTIFIER` (400), `GUEST_DISABLED`
-(403), `PLAN_LIMIT` (402), `CUSTOM_FIELD_NOT_DELETABLE` (422), `INVALID_PHONE`,
+`IDENTIFIERS_FROZEN` (423), `LABELS_NOT_ALLOWED`, `MISSING_IDENTIFIER` (400), `PLAN_LIMIT` (402), `CUSTOM_FIELD_NOT_DELETABLE` (422), `INVALID_PHONE`,
 `INVALID_USERNAME`; `IDENTIFIER_ERROR_CODES` holds them all.
 
 ## AI agents

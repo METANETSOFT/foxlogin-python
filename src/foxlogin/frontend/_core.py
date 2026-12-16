@@ -671,14 +671,6 @@ class FoxLoginFrontend:
             "/v1/client/sign_up/verify", {field: value, "code": code}, self._host_for_field(field, value)
         )
 
-    def sign_up_as_guest(self, *, country: str) -> SignInResult:
-        """A guest account: nothing but a country; the user gets a random
-        username (``guest-…``) and can add an email or phone later. Needs
-        guests on for the application (``403 guest_disabled`` otherwise)."""
-        host = self._host_of(self.region_for_country(country))
-        result, host = self._post_following_region("/v1/client/sign_up/guest", {"country": country}, host)
-        return self._outcome(result, host)
-
     def sign_in(
         self, *, password: str, email: Optional[str] = None, identifier: Optional[str] = None
     ) -> SignInResult:

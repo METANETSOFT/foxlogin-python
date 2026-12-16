@@ -72,7 +72,7 @@ def _app(calling_code: Optional[str] = None, username: str = "optional") -> Dict
             "email": "optional",
             "phone": "optional",
             "username": username,
-            "guest": True,
+            "guest": True,  # older servers still send it; it is ignored
             "default_calling_code": calling_code,
         },
     }
@@ -117,7 +117,7 @@ def test_the_types_say_email_is_nullable_and_name_the_new_fields() -> None:
 def test_app_config_carries_the_identifier_settings() -> None:
     fox, _ = _client({"/v1/client/app": {"body": _app("90")}})
     ids = fox.get_app_config()["identifiers"]
-    assert ids["phone"] == "optional" and ids["guest"] is True and ids["default_calling_code"] == "90"
+    assert ids["phone"] == "optional" and ids["default_calling_code"] == "90"
 
 
 @pytest.mark.parametrize(
@@ -206,17 +206,6 @@ def test_steps_flow_accepts_a_phone_and_a_username_only_completion() -> None:
     fox.sign_out()
     fox.complete_sign_up(username="ece_k", password="pw", country="DE")
     assert request_json(call_to(calls, "/v1/client/sign_up/complete")) == {"username": "ece_k", "password": "pw", "country": "DE"}
-
-
-def test_guest_sign_up_and_guest_disabled() -> None:
-    fox, calls = _client({"/v1/client/sign_up/guest": {"body": {"user": {**PHONE_USER, "username": "guest-x1y2z"}, **pair(1)}}})
-    assert fox.sign_up_as_guest(country="DE")["user"]["username"] == "guest-x1y2z"
-    assert request_json(call_to(calls, "/v1/client/sign_up/guest")) == {"country": "DE"}
-
-    fox, _ = _client({"/v1/client/sign_up/guest": _error(403, "guest_disabled")})
-    with pytest.raises(FoxLoginError) as e:
-        fox.sign_up_as_guest(country="DE")
-    assert e.value.code == fox_errors.GUEST_DISABLED and e.value.status == 403
 
 
 # -- sign-in -----------------------------------------------------------------
@@ -492,7 +481,8 @@ def test_error_code_constants() -> None:
     assert fox_errors.LINK_STALE == "link_stale"
     assert fox_errors.IDENTIFIER_CHANGE_REQUIRED == "identifier_change_required"
     assert fox_errors.CUSTOM_FIELD_NOT_DELETABLE == "custom_field_not_deletable"
-    assert len(fox_errors.IDENTIFIER_ERROR_CODES) == 15
+    assert len(fox_errors.IDENTIFIER_ERROR_CODES) == 14
+    assert not hasattr(fox_errors, "GUEST_DISABLED")
 
 
 # -- async -------------------------------------------------------------------
@@ -577,6 +567,20 @@ def test_create_user_with_a_phone_only() -> None:
         "labels": {},
         "email_verified": False,
         "phone_verified": True,
+    }
+
+
+def test_create_user_with_username_password_and_country_only() -> None:
+    # Guests are ordinary username accounts your server creates: no email, no phone.
+    fox, calls = _server({"/v1/applications/app_1/users": {"status": 201, "body": PHONE_USER}})
+    fox.users.create("app_1", username="player_42", password="s3cret-pw", country="TR")
+    assert request_json(call_to(calls, "/v1/applications/app_1/users")) == {
+        "username": "player_42",
+        "password": "s3cret-pw",
+        "country": "TR",
+        "name": None,
+        "labels": {},
+        "email_verified": False,
     }
 
 

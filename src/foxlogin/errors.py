@@ -75,8 +75,6 @@ IDENTIFIERS_FROZEN = "identifiers_frozen"
 """423: a change was disputed; identifier changes are frozen."""
 LABELS_NOT_ALLOWED = "labels_not_allowed"
 """400: users cannot choose labels at sign-up; your backend sets them."""
-GUEST_DISABLED = "guest_disabled"
-"""403: the application does not take guest accounts."""
 MISSING_IDENTIFIER = "missing_identifier"
 """400: give at least one of the application's identifiers (``details["identifiers"]``)."""
 PLAN_LIMIT = "plan_limit"
@@ -97,7 +95,6 @@ IDENTIFIER_ERROR_CODES = frozenset(
         REQUIRED_IDENTIFIER,
         IDENTIFIERS_FROZEN,
         LABELS_NOT_ALLOWED,
-        GUEST_DISABLED,
         MISSING_IDENTIFIER,
         PLAN_LIMIT,
         CUSTOM_FIELD_NOT_DELETABLE,

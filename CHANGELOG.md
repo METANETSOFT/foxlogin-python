@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Application update carries every setting
+
+- `applications.update()` takes the security settings as keyword arguments: `password`,
+  `lockout`, `session`, `block_disposable_email`, `allowed_origins` (browser origins that may
+  use the publishable key; replaces the list, `[]` allows every origin), plus `mfa`,
+  `identifiers`, `sign_up`, `password_reset`, `captcha`, `passkeys` and
+  `country_restriction`. Arguments left at `None` are not sent; other settings still go in
+  `**fields`.
+
 ### Security fix (fox-operations#3960): `application_id` is required by default
 
 Every application in a region signs session tokens with the same region key, so a valid
@@ -24,6 +33,16 @@ were not affected.
   `multi_app=True` if you intentionally verify tokens from more than one of your own
   applications and check the audience yourself).
 
+### Removed: guest sign-up
+
+- `sign_up_as_guest()` (sync and async; `POST /v1/client/sign_up/guest`) is removed, together
+  with `AppIdentifiers["guest"]` (an `identifiers.guest` key from older servers is simply
+  ignored) and `foxlogin.errors.GUEST_DISABLED`. Guests are now ordinary username accounts your
+  server creates with the secret key:
+  `server.users.create(app_id, username=u, password=pw, country="TR")` (no email or phone);
+  the app then signs in with `sign_in(identifier=u, password=pw)`. `Identifier["source"]` may
+  still be `"guest"` for older accounts.
+
 ### Flexible sign-in identifiers
 
 Accounts sign in with an email address, a phone number (E.164) or a username; email may be
@@ -31,7 +50,7 @@ absent.
 
 #### Breaking changes
 
-- `User["email"]` is `Optional[str]`: `None` for phone-only, username-only and guest accounts.
+- `User["email"]` is `Optional[str]`: `None` for phone-only and username-only accounts.
   Code that assumed a string must handle `None`.
 - A sign-in may answer `{"status": "requirements", ...}` (`SignInResult` includes
   `RequirementsResult`). It is **not** a session: `fox.user` stays `None`, nothing is stored,
@@ -59,8 +78,7 @@ absent.
   `preferred_username`, `req`. `AppConfig["identifiers"]` (`AppIdentifiers`).
   `CustomField["off_since"]`; `email` is a user field key; `on` reads as `optional`.
 - Sign-up with `email`, `phone` and/or `username` (`202 verification_sent` with `channel`, or
-  signed in at once for a username), `sign_up_as_guest(country=)` (`POST
-  /v1/client/sign_up/guest`), steps flow with `phone` / `identifier` and a username-only
+  signed in at once for a username), steps flow with `phone` / `identifier` and a username-only
   `complete_sign_up(username=, country=)`.
 - `sign_in(identifier=)` reads the box like the server (`foxlogin.identifier_kind`, with the
   application's `default_calling_code`) and locates a phone number too.
@@ -81,7 +99,7 @@ absent.
   through), `links.verify(token, expect_email=, expect_user_id=)` (`POST /v1/links/verify`).
 - Error code constants in `foxlogin.errors`: `strong_factor_required`, `link_stale`,
   `requirements_pending`, `identifier_taken`, `identifier_change_required`, `last_identifier`,
-  `required_identifier`, `identifiers_frozen`, `labels_not_allowed`, `guest_disabled`,
+  `required_identifier`, `identifiers_frozen`, `labels_not_allowed`,
   `missing_identifier`, `plan_limit`, `custom_field_not_deletable`, `invalid_phone`,
   `invalid_username`.
 - README recipe "Let users choose a label".

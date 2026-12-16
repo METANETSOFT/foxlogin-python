@@ -530,14 +530,6 @@ class AsyncFoxLoginFrontend:
             "/v1/client/sign_up/verify", {field: value, "code": code}, await self._host_for_field(field, value)
         )
 
-    async def sign_up_as_guest(self, *, country: str) -> SignInResult:
-        """A guest account: nothing but a country; the user gets a random
-        username (``guest-…``). ``403 guest_disabled`` unless the application
-        takes guests."""
-        host = await self._host_of(await self.region_for_country(country))
-        result, host = await self._post_following_region("/v1/client/sign_up/guest", {"country": country}, host)
-        return await self._outcome(result, host)
-
     async def sign_in(
         self, *, password: str, email: Optional[str] = None, identifier: Optional[str] = None
     ) -> SignInResult:

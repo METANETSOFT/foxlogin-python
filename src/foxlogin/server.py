@@ -489,15 +489,64 @@ class _Applications:
             body["token_alg"] = token_alg
         return self._admin._call("POST", "/applications", body)
 
-    def update(self, app_id: str, *, sign_in: Optional[Dict[str, Any]] = None, **fields: Any) -> Application:
+    def update(
+        self,
+        app_id: str,
+        *,
+        sign_in: Optional[Dict[str, Any]] = None,
+        password: Optional[Dict[str, Any]] = None,
+        lockout: Optional[Dict[str, Any]] = None,
+        session: Optional[Dict[str, Any]] = None,
+        block_disposable_email: Optional[bool] = None,
+        allowed_origins: Optional[List[str]] = None,
+        mfa: Optional[Dict[str, Any]] = None,
+        identifiers: Optional[Dict[str, Any]] = None,
+        sign_up: Optional[Dict[str, Any]] = None,
+        password_reset: Optional[Dict[str, Any]] = None,
+        captcha: Optional[Dict[str, Any]] = None,
+        passkeys: Optional[Dict[str, Any]] = None,
+        country_restriction: Optional[Dict[str, Any]] = None,
+        **fields: Any,
+    ) -> Application:
         """Changes an application's settings (``PATCH``): only the keys given
-        are sent. ``sign_in={"username": True}`` lets users sign in with their
-        username; it needs the ``username`` user field on
-        (``400 username_field_off`` otherwise). Other settings of the
-        Management API go in ``fields`` under their API names."""
+        (not ``None``) are sent; objects such as ``password``, ``lockout``,
+        ``session``, ``mfa`` and ``captcha`` are merged key by key.
+
+        ``sign_in={"username": True}`` lets users sign in with their username;
+        it needs the ``username`` user field on (``400 username_field_off``
+        otherwise). Security settings:
+
+        - ``password``: ``min_length``, ``require_digit``,
+          ``require_mixed_case``, ``require_symbol``, ``leaked_check``.
+        - ``lockout``: ``enabled``, ``max_attempts``, ``window_minutes``,
+          ``lock_minutes``.
+        - ``session``: ``lifetime_minutes``, ``idle_timeout_minutes``
+          (``None`` inside the dict turns the idle timeout off).
+        - ``block_disposable_email``: refuse disposable e-mail addresses.
+        - ``allowed_origins``: browser origins that may use the publishable
+          key (at most 20); replaces the list, ``[]`` allows every origin.
+
+        Every other setting of the Management API (``name``, ``description``,
+        ``sector``, ``token_alg``, ``user_fields``, ``sign_in_redirects``,
+        ``redirect_urls``, ``sms``, ``hosted``, ``providers``, ...) goes in
+        ``fields`` under its API name."""
         body: Dict[str, Any] = dict(fields)
-        if sign_in is not None:
-            body["sign_in"] = sign_in
+        named = {
+            "sign_in": sign_in,
+            "password": password,
+            "lockout": lockout,
+            "session": session,
+            "block_disposable_email": block_disposable_email,
+            "allowed_origins": allowed_origins,
+            "mfa": mfa,
+            "identifiers": identifiers,
+            "sign_up": sign_up,
+            "password_reset": password_reset,
+            "captcha": captcha,
+            "passkeys": passkeys,
+            "country_restriction": country_restriction,
+        }
+        body.update({k: v for k, v in named.items() if v is not None})
         return self._admin._call("PATCH", _app(app_id), body)
 
     def list(self) -> Dict[str, Any]:

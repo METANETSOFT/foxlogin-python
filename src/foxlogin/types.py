@@ -41,7 +41,8 @@ class Identifier(TypedDict):
     verified_at: NotRequired[Optional[str]]
     primary: bool
     source: IdentifierSource
-    """Who added it: the user, the application's owner, a social sign-in, an import, or a guest sign-up."""
+    """Who added it: the user, the application's owner, a social sign-in, an import, or a guest sign-up
+    (older accounts; guests are now ordinary username accounts your server creates)."""
     state: IdentifierState
     """``active``; ``pending`` (an unverified value given at sign-up, held 24 hours);
     ``quarantined`` (an old value after a change, held by the account for a while)."""
@@ -295,8 +296,6 @@ class AppIdentifiers(TypedDict):
     email: FieldMode
     phone: FieldMode
     username: FieldMode
-    guest: bool
-    """Guest accounts (``sign_up_as_guest``)."""
     default_calling_code: Optional[str]
     """Digits (``"90"``) the sign-in box adds to a national phone number, or ``None``."""
 
