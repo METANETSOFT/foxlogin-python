@@ -7,15 +7,19 @@ steps), choosing the primary one, and disputing a change.
 
     fox = FoxLoginFrontend(publishable_key="pk_live_eu_...")
     change = start_identifier_change(fox, action="change", kind="email", identifier_id=old_id, value="new@b.com")
-    submit_identifier_change_old_code(fox, change_id=change["id"], code=code_from_old_address)
     submit_identifier_change_factor(fox, change_id=change["id"], totp="123456")
     confirm_identifier_change(fox, change_id=change["id"], code=code_from_new_address)
 
-A change runs the steps in ``change["steps"]``: ``old_code`` (a code sent to
-the value being changed, or to a verified channel), ``factor`` (an
-authenticator app code, a passkey or a recovery code; SMS and email codes
-never count) and ``new_code`` (a code sent to the new value). Adding the
-first email or phone of an account that has none needs only ``new_code``.
+A change runs the steps in ``change["steps"]``, in order. Adding or changing
+an email or phone: ``factor`` (an authenticator app code, a passkey or a
+recovery code; SMS and email codes never count), then ``new_code`` (a code
+sent to the new value once the factor is done). Deleting any identifier, or
+adding or changing a username: ``factor`` only. No code is sent to the old
+value: the strong factor proves the account. Adding the first email or phone
+of an account with no verified channel, or a kind the application requires
+and the account lacks, needs only ``new_code`` (a username: nothing).
+Changes started before 2026-12-15 may still carry a legacy ``old_code`` step
+(see the deprecated :func:`submit_identifier_change_old_code`).
 Without an authenticator app, passkey or recovery codes enrolled the server
 answers ``403 strong_factor_required``; while a change is disputed,
 ``423 identifiers_frozen``.
@@ -29,6 +33,7 @@ use the ``a``-prefixed coroutine of the same name (``await a<name>(fox, ...)``).
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, Any, Dict, Optional
 from urllib.parse import quote
 
@@ -41,6 +46,17 @@ if TYPE_CHECKING:
 
 _BASE = "/v1/client/identifiers"
 
+
+
+_OLD_CODE_DEPRECATION = (
+    "submit_identifier_change_old_code is deprecated: the server no longer creates an old_code "
+    "step; only identifier changes started before 2026-12-15 carry one. New changes run factor "
+    "then new_code (email, phone) or factor only (delete, username)."
+)
+
+
+def _warn_old_code(stacklevel: int = 3) -> None:
+    warnings.warn(_OLD_CODE_DEPRECATION, DeprecationWarning, stacklevel=stacklevel)
 
 def _change(change_id: str) -> str:
     return f"{_BASE}/changes/{quote(change_id, safe='')}"
@@ -96,13 +112,25 @@ def start_identifier_change(
     ``identifier_id`` and the new ``value``) or deleting (``"delete"``,
     ``identifier_id``) an identifier of ``kind`` (``email``, ``phone``,
     ``username``). Returns the change: ``id``, ``steps``, ``factors``,
-    ``expires_at``. The ``old_code`` is sent at once when a step needs it."""
+    ``expires_at``. Email and phone: ``factor`` then ``new_code``; delete and
+    username: ``factor`` only."""
     body = _flows.without_none({"action": action, "kind": kind, "identifier_id": identifier_id, "value": value})
     return _change_of(fox._authed_or_restricted("POST", f"{_BASE}/changes", body))
 
 
 def submit_identifier_change_old_code(fox: FoxLoginFrontend, *, change_id: str, code: str) -> IdentifierChange:
-    """The ``old_code`` step: the code sent to the current value."""
+    """The legacy ``old_code`` step: the code sent to the current value.
+
+    .. deprecated::
+        The server no longer creates an ``old_code`` step; only changes
+        started before 2026-12-15 carry one. New changes run ``factor`` then
+        ``new_code`` (email, phone) or ``factor`` only (delete, username).
+    """
+    _warn_old_code()
+    return _old_code(fox, change_id, code)
+
+
+def _old_code(fox: FoxLoginFrontend, change_id: str, code: str) -> IdentifierChange:
     return _change_of(fox._authed_or_restricted("POST", f"{_change(change_id)}/old_code", {"code": code}))
 
 
@@ -123,8 +151,8 @@ def submit_identifier_change_factor(
 ) -> IdentifierChange:
     """The ``factor`` step: an authenticator app code (``totp``), a
     ``recovery_code``, or a passkey (``passkey_token`` + ``credential``).
-    When ``old_code`` and ``factor`` are done the server sends the code for
-    the new value."""
+    When the ``factor`` is done the server sends the code for the new value
+    (email and phone)."""
     body = _factor_body(totp, recovery_code, passkey_token, credential)
     return _change_of(fox._authed_or_restricted("POST", f"{_change(change_id)}/factor", body))
 
@@ -196,6 +224,12 @@ async def astart_identifier_change(
 
 
 async def asubmit_identifier_change_old_code(fox: AsyncFoxLoginFrontend, *, change_id: str, code: str) -> IdentifierChange:
+    """Deprecated: see :func:`submit_identifier_change_old_code`."""
+    _warn_old_code()
+    return await _aold_code(fox, change_id, code)
+
+
+async def _aold_code(fox: AsyncFoxLoginFrontend, change_id: str, code: str) -> IdentifierChange:
     return _change_of(await fox._authed_or_restricted("POST", f"{_change(change_id)}/old_code", {"code": code}))
 
 

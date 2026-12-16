@@ -383,9 +383,15 @@ CHANGE = {
     "id": "chg_1",
     "action": "change",
     "kind": "email",
-    "steps": [{"step": "old_code", "done": False}, {"step": "factor", "done": False}, {"step": "new_code", "done": False}],
+    "steps": [{"step": "factor", "done": False}, {"step": "new_code", "done": False, "sent": False}],
     "factors": ["totp", "passkey", "recovery_code"],
-    "expires_at": "2026-12-13T01:00:00Z",
+    "expires_at": "2026-12-16T01:00:00Z",
+}
+
+# A change started before 2026-12-15 may still carry the legacy old_code step.
+LEGACY_CHANGE = {
+    **CHANGE,
+    "steps": [{"step": "old_code", "done": False}, {"step": "factor", "done": False}, {"step": "new_code", "done": False}],
 }
 
 
@@ -396,7 +402,7 @@ def _identifier_routes() -> Dict[str, Any]:
             "body": {"identifiers": PHONE_USER["identifiers"], "factors": {"totp": True, "passkey": False, "recovery_codes": True}, "frozen": False}
         },
         "/v1/client/identifiers/changes": {"status": 201, "body": {"change": CHANGE}},
-        "/v1/client/identifiers/changes/chg_1/old_code": {"body": {"change": CHANGE}},
+        "/v1/client/identifiers/changes/chg_1/old_code": {"body": {"change": LEGACY_CHANGE}},
         "/v1/client/identifiers/changes/chg_1/passkey/options": {"body": {"passkey_token": "pk_t", "options": {"publicKey": {}}}},
         "/v1/client/identifiers/changes/chg_1/factor": {"body": {"change": CHANGE}},
         "/v1/client/identifiers/changes/chg_1/confirm": {"body": {"user": {**User, "email": "new@b.com"}, "identifiers": []}},
@@ -418,15 +424,13 @@ def test_identifier_management_calls() -> None:
     assert call_to(calls, "/v1/client/identifiers").headers["authorization"] == "Bearer at1"
 
     change = fox.start_identifier_change(action="change", kind="email", identifier_id="idn_1", value="new@b.com")
-    assert change["id"] == "chg_1" and change["steps"][0]["step"] == "old_code"
+    assert change["id"] == "chg_1" and [s["step"] for s in change["steps"]] == ["factor", "new_code"]
     assert request_json(call_to(calls, "/v1/client/identifiers/changes")) == {
         "action": "change",
         "kind": "email",
         "identifier_id": "idn_1",
         "value": "new@b.com",
     }
-    fox.submit_identifier_change_old_code(change_id="chg_1", code="111111")
-    assert request_json(call_to(calls, "/v1/client/identifiers/changes/chg_1/old_code")) == {"code": "111111"}
     assert fox.start_identifier_change_passkey(change_id="chg_1")["passkey_token"] == "pk_t"
     fox.submit_identifier_change_factor(change_id="chg_1", totp="222222")
     assert request_json(call_to(calls, "/v1/client/identifiers/changes/chg_1/factor")) == {"totp": "222222"}
@@ -445,6 +449,31 @@ def test_identifier_management_calls() -> None:
     fox.dispute_identifier_change(token="dsp_tok")
     dispute = call_to(calls, "/v1/client/identifiers/dispute")
     assert request_json(dispute) == {"token": "dsp_tok"} and "authorization" not in dispute.headers
+
+
+def test_legacy_old_code_step_still_works_but_is_deprecated() -> None:
+    fox, calls = _client(_identifier_routes())
+    fox.sign_in(email="a@b.com", password="pw")
+    with pytest.deprecated_call(match="2026-12-15"):
+        change = fox.submit_identifier_change_old_code(change_id="chg_1", code="111111")
+    assert change["steps"][0]["step"] == "old_code"
+    assert request_json(call_to(calls, "/v1/client/identifiers/changes/chg_1/old_code")) == {"code": "111111"}
+
+    from foxlogin.frontend import identifiers as fox_identifiers
+
+    with pytest.deprecated_call():
+        fox_identifiers.submit_identifier_change_old_code(fox, change_id="chg_1", code="111111")
+
+
+def test_profile_identifier_change_needs_2fa() -> None:
+    details = {"field": "phone", "factors": ["totp"], "steps": ["factor", "new_code"]}
+    routes = {**_identifier_routes(), "/v1/client/profile": _error(409, "identifier_change_2fa_required", details)}
+    fox, _ = _client(routes)
+    fox.sign_in(email="a@b.com", password="pw")
+    with pytest.raises(FoxLoginError) as e:
+        fox.update_profile(profile={"phone": "+905321234567"})
+    assert (e.value.status, e.value.code, e.value.details) == (409, fox_errors.IDENTIFIER_CHANGE_2FA_REQUIRED, details)
+    assert e.value.code in fox_errors.IDENTIFIER_ERROR_CODES
 
 
 def test_identifier_changes_work_with_the_requirements_token() -> None:
@@ -480,8 +509,9 @@ def test_error_code_constants() -> None:
     assert fox_errors.STRONG_FACTOR_REQUIRED == "strong_factor_required"
     assert fox_errors.LINK_STALE == "link_stale"
     assert fox_errors.IDENTIFIER_CHANGE_REQUIRED == "identifier_change_required"
+    assert fox_errors.IDENTIFIER_CHANGE_2FA_REQUIRED == "identifier_change_2fa_required"
     assert fox_errors.CUSTOM_FIELD_NOT_DELETABLE == "custom_field_not_deletable"
-    assert len(fox_errors.IDENTIFIER_ERROR_CODES) == 14
+    assert len(fox_errors.IDENTIFIER_ERROR_CODES) == 15
     assert not hasattr(fox_errors, "GUEST_DISABLED")
 
 
@@ -504,6 +534,8 @@ async def test_async_requirements_and_identifiers() -> None:
     assert await fox.get_token() == "at2"
     await fox.confirm_identifier_change(change_id="chg_1", code="1")
     assert fox.user is not None and fox.user["email"] == "new@b.com"
+    with pytest.deprecated_call():
+        assert (await fox.submit_identifier_change_old_code(change_id="chg_1", code="1"))["steps"][0]["step"] == "old_code"
     await fox.aclose()
 
 

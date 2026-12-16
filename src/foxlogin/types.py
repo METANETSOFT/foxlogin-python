@@ -455,6 +455,9 @@ class IdentifierList(TypedDict):
 
 class IdentifierChangeStep(TypedDict):
     step: Literal["old_code", "factor", "new_code"]
+    """``factor`` then ``new_code`` (email, phone) or ``factor`` only (delete,
+    username). ``old_code`` is legacy: only changes started before 2026-12-15
+    carry it."""
     done: bool
 
 

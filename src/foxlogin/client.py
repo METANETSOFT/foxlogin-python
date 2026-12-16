@@ -310,8 +310,11 @@ class FoxLogin(FoxLoginFrontend):
         return identifiers.start_identifier_change(self, action=action, kind=kind, identifier_id=identifier_id, value=value)
 
     def submit_identifier_change_old_code(self, *, change_id: str, code: str) -> IdentifierChange:
-        """The ``old_code`` step of a change."""
-        return identifiers.submit_identifier_change_old_code(self, change_id=change_id, code=code)
+        """Deprecated: the legacy ``old_code`` step. Only changes started before
+        2026-12-15 carry one; new changes run ``factor`` then ``new_code``
+        (email, phone) or ``factor`` only (delete, username)."""
+        identifiers._warn_old_code(stacklevel=3)
+        return identifiers._old_code(self, change_id, code)
 
     def start_identifier_change_passkey(self, *, change_id: str) -> PasskeyChallenge:
         """Passkey request options for the ``factor`` step of a change."""
