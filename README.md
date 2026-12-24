@@ -28,7 +28,7 @@ builders (`google_sign_in_url`, `oauth_sign_in_url`, `hosted_sign_in_url`) work 
 | Module | Functions |
 |---|---|
 | `foxlogin.frontend.social` | `google_sign_in_url`, `oauth_sign_in_url` (Microsoft, GitHub, Apple), `handle_redirect`, `exchange_google_code`, `complete_google_sign_up` |
-| `foxlogin.frontend.magic_link` | `send_magic_link`, `handle_magic_link_redirect`, `sign_in_with_magic_link` |
+| `foxlogin.frontend.magic_link` | `send_magic_link`, `handle_magic_link_redirect`, `sign_in_with_magic_link`, `sign_in_with_magic_link_code` |
 | `foxlogin.frontend.passkeys` | `start_passkey_sign_in` / `finish_passkey_sign_in`, `start_passkey_registration` / `finish_passkey_registration`, `list_passkeys`, `rename_passkey`, `delete_passkey`, `start_passkey_mfa` / `finish_passkey_mfa` |
 | `foxlogin.frontend.mfa` | `setup_totp`, `enable_totp`, `disable_totp`, `setup_sms_mfa`, `enable_sms_mfa`, `send_mfa_sms_code`, `send_sms_mfa_code`, `remove_sms_mfa`, `step_up` |
 | `foxlogin.frontend.sms` | `send_sms_code`, `sign_in_with_sms` |
@@ -242,7 +242,7 @@ if result["status"] == "mfa_setup_required":
 `recovery_codes` is empty when the application turned recovery codes off. `AsyncFoxLogin` has
 the same methods (`await fox.setup_totp()` ...).
 
-### Sign-up in steps, reset links, magic links, more providers
+### Sign-up in steps, reset links, more providers
 
 ```python
 # Sign-up in three steps (email, code, then password and profile):
@@ -257,10 +257,68 @@ fox.confirm_password_reset_link(token=token, password=new_password)
 
 # Microsoft, GitHub and Apple work like Google; handle_redirect() handles every return.
 url = fox.oauth_sign_in_url(provider="github", redirect_uri="https://your.app/auth/callback", state=state)
-
-# Magic link: the email's link returns to redirect_uri; handle_redirect() signs in.
-fox.send_magic_link(email=email, redirect_uri="https://your.app/auth/callback")
 ```
+
+### Magic links
+
+The email has a link and a six-digit code. The link works once, for 15 minutes, and only for the
+client that asked for it (PKCE, S256).
+
+**Desktop app, command-line tool: one client, one user.** Give the client a storage that lasts
+(`storage=`), so the verifier is still there when the link comes back, also after a restart:
+
+```python
+fox = FoxLogin(publishable_key="pk_live_eu_...", storage=my_storage)
+
+fox.send_magic_link(email=email, redirect_uri="https://your.app/auth/callback")  # {"status": "link_sent"}
+# On the redirect URL (?fox_magic=...&fox_region=...):
+result = fox.handle_redirect(return_url)                    # like sign_in
+```
+
+The SDK makes the verifier and keeps it in the client's storage (`<session key>:magic`) for 15
+minutes after the last request. Asking again keeps the verifier, so an earlier link still works.
+
+**Web backend: keep the verifier in the visitor's own session.** The storage of a client holds
+one verifier. **Do not share one client between visitors with the stored verifier:** one
+visitor's verifier would be used for another. A client made for each request with the default
+in-memory storage has lost it by the time the link comes back. Make the pair yourself instead:
+
+```python
+from foxlogin import create_pkce
+from foxlogin.frontend.magic_link import handle_magic_link_redirect
+
+pkce = create_pkce()
+session["magic_verifier"] = pkce["code_verifier"]           # the visitor's server-side session
+fox.send_magic_link(email=email, redirect_uri="https://your.app/auth/callback",
+                    code_challenge=pkce["code_challenge"])  # the SDK stores nothing
+
+# https://your.app/auth/callback, for the same visitor:
+result = handle_magic_link_redirect(fox, request_url, code_verifier=session.get("magic_verifier"))
+```
+
+`handle_magic_link_redirect` gives `None` for any other URL, so a page that also takes provider
+returns calls it first and `fox.handle_redirect(request_url, state=state)` after it.
+`fox.sign_in_with_magic_link(token=..., region=..., code_verifier=...)` does the same with the
+query parameters you read yourself.
+
+**The email was opened on another device:** the person types the six-digit code from the same
+email where they asked for the link.
+
+```python
+result = fox.sign_in_with_magic_link_code(email=email, code="482913")  # web backend: code_verifier=...
+```
+
+`FoxLoginError` codes:
+
+- `link_other_browser` (400): the link was opened in another browser or app than the one that
+  asked for it. Nobody is signed in and the link stays usable: ask the person to open it where
+  they asked for it, or to type the code there.
+- `magic_link_not_started` (status 0, nothing is sent): the code was entered where no link was
+  asked for in the last 15 minutes. Send a new link.
+- `invalid_link`, `invalid_code` (400): wrong, already used or expired.
+
+`AsyncFoxLogin` has the same methods, and `ahandle_magic_link_redirect` in
+`foxlogin.frontend.magic_link`.
 
 ### Passkeys
 

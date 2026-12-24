@@ -32,6 +32,7 @@ from foxlogin import (
     verify_token,
 )
 from foxlogin import server as server_module
+from foxlogin._flows import pkce_challenge
 from .helpers import User, call_to, make_async_mock_transport, make_mock_transport, pair, request_json
 
 EU = "https://eu.auth.foxlogin.app"
@@ -522,7 +523,9 @@ def test_invitations_lookup_and_accept_at_the_region_of_the_token() -> None:
 
 def test_providers_and_magic_links() -> None:
     def magic_verify(r: httpx.Request) -> Dict[str, Any]:
-        ok = request_json(r) == {"token": "fml_tr_1"} and r.url.host == "tr.auth.foxlogin.app"
+        body = request_json(r)
+        asked = request_json(call_to(calls, "/v1/client/sign_in/magic_link"))["code_challenge"]
+        ok = body["token"] == "fml_tr_1" and r.url.host == "tr.auth.foxlogin.app" and pkce_challenge(body.get("code_verifier", "")) == asked
         return {"body": {"user": {**User, "region": "TR"}, **pair(9)}} if ok else {"status": 400, "body": {"error": {"code": "invalid_link", "message": "no"}}}
 
     transport, calls = make_mock_transport(
@@ -553,12 +556,14 @@ def test_providers_and_magic_links() -> None:
 
     assert fox.send_magic_link(email="a@b.com", redirect_uri="https://a.example/cb") == {"status": "link_sent"}
     sent = call_to(calls, "/v1/client/sign_in/magic_link")
-    assert sent.url.host == "tr.auth.foxlogin.app" and request_json(sent) == {"email": "a@b.com", "redirect_uri": "https://a.example/cb"}
-    # The link may open in another browser: no state is needed, also when one is kept.
+    challenge = request_json(sent)["code_challenge"]
+    assert len(challenge) == 43
+    assert sent.url.host == "tr.auth.foxlogin.app" and request_json(sent) == {"email": "a@b.com", "redirect_uri": "https://a.example/cb", "code_challenge": challenge}
+    # The kept verifier ties the link to this client: no state is needed, also when one is kept.
     result = fox.handle_redirect("https://a.example/cb?fox_magic=fml_tr_1&fox_region=tr", state="kept-for-something-else")
     assert result["status"] == "signed_in" and fox.get_token() == "at9"
     with pytest.raises(FoxLoginError) as e:
-        fox.sign_in_with_magic_link(token="fml_tr_1")  # at the entry host: refused by the mock
+        fox.sign_in_with_magic_link(token="fml_tr_1")  # at the entry host, verifier used up: refused by the mock
     assert e.value.code == "invalid_link"
 
 
@@ -857,4 +862,4 @@ def test_admin_users_batch_passkeys_invitations_and_providers() -> None:
 
 
 def test_version_is_a_pre_release() -> None:
-    assert foxlogin.__version__ == "1.12.0"
+    assert foxlogin.__version__ == "1.12.1"

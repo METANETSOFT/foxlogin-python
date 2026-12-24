@@ -81,7 +81,12 @@ class AsyncFoxLogin(AsyncFoxLoginFrontend):
     async def handle_redirect(self, url: str, *, state: Optional[str] = None) -> Optional[GoogleRedirectResult]:
         """Call on the page a provider sign-in (Google, Microsoft, GitHub,
         Apple) or a magic link returns to, with its full URL. A magic link
-        (``fox_magic``) signs in without a state check.
+        (``fox_magic``) signs in with the verifier :meth:`send_magic_link`
+        kept, not with ``state``; opened in another browser than the one that
+        asked, it raises ``link_other_browser`` and stays usable. When your
+        application kept the verifier itself, call
+        :func:`foxlogin.frontend.magic_link.ahandle_magic_link_redirect` with
+        ``code_verifier``.
         ``None`` when the URL is not a Fox Login return; otherwise signs in
         (``signed_in`` / ``mfa_required`` / ``mfa_setup_required``) or, for a
         new user, asks first: ``country_required`` or ``profile_required``
@@ -106,17 +111,54 @@ class AsyncFoxLogin(AsyncFoxLoginFrontend):
         sent again with the same ticket."""
         return await social.acomplete_google_sign_up(self, ticket=ticket, country=country, profile=profile)
 
-    async def send_magic_link(self, *, email: str, redirect_uri: str) -> Dict[str, str]:
+    async def send_magic_link(
+        self, *, email: str, redirect_uri: str, code_challenge: Optional[str] = None
+    ) -> Dict[str, str]:
         """Emails a sign-in link that returns to ``redirect_uri`` (one of the
-        application's redirect URLs) with ``fox_magic``. Always resolves to
-        ``{"status": "link_sent"}``."""
-        return await magic_link.asend_magic_link(self, email=email, redirect_uri=redirect_uri)
+        application's redirect URLs) with ``fox_magic`` and ``fox_region``.
+        Always resolves to ``{"status": "link_sent"}``. The link works once,
+        for 15 minutes, and only for the client that asked: the SDK keeps a
+        PKCE verifier in the client's storage and sends its challenge. Asking
+        again keeps the verifier, so an earlier link still works. The email
+        also carries a six-digit code for :meth:`sign_in_with_magic_link_code`.
 
-    async def sign_in_with_magic_link(self, *, token: str, region: Optional[str] = None) -> SignInResult:
+        ``code_challenge``: for an application that keeps the verifier itself,
+        such as a web backend (see :func:`foxlogin.create_pkce`). Nothing is
+        stored then; pass the ``code_verifier`` to the sign-in call."""
+        return await magic_link.asend_magic_link(
+            self, email=email, redirect_uri=redirect_uri, code_challenge=code_challenge
+        )
+
+    async def sign_in_with_magic_link(
+        self, *, token: str, region: Optional[str] = None, code_verifier: Optional[str] = None
+    ) -> SignInResult:
         """Signs in with the ``fox_magic`` query parameter of a magic link;
         pass its ``fox_region`` as ``region``. :meth:`handle_redirect` does
-        both for you."""
-        return await magic_link.asign_in_with_magic_link(self, token=token, region=region)
+        both for you.
+
+        Sends the verifier :meth:`send_magic_link` kept, or ``code_verifier``
+        when your application kept it. A client that did not ask for the link
+        gets :class:`FoxLoginError` ``link_other_browser`` (400): nobody is
+        signed in and the link stays usable in the browser that asked."""
+        return await magic_link.asign_in_with_magic_link(
+            self, token=token, region=region, code_verifier=code_verifier
+        )
+
+    async def sign_in_with_magic_link_code(
+        self, *, email: str, code: str, code_verifier: Optional[str] = None
+    ) -> SignInResult:
+        """For an email opened on another device: the six-digit ``code`` from
+        the same email, typed into the client that asked for the link, signs
+        that client in.
+
+        Raises :class:`FoxLoginError` ``magic_link_not_started`` (status
+        ``0``, nothing is sent) when this client has no live verifier and no
+        ``code_verifier`` was passed, ``invalid_code`` for a wrong code and
+        ``too_many_wrong_codes`` (wait ``retry_after`` seconds; the link
+        itself keeps working)."""
+        return await magic_link.asign_in_with_magic_link_code(
+            self, email=email, code=code, code_verifier=code_verifier
+        )
 
     async def start_passkey_registration(self) -> PasskeyChallenge:
         """The signed-in user adds a passkey, step 1: the creation options."""

@@ -27,6 +27,7 @@ FEATURES = [
     "complete_google_sign_up",
     "send_magic_link",
     "sign_in_with_magic_link",
+    "sign_in_with_magic_link_code",
     "setup_totp",
     "enable_totp",
     "step_up",
