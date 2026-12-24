@@ -22,13 +22,18 @@ def b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
+def pkce_challenge(code_verifier: str) -> str:
+    """The S256 ``code_challenge`` of a PKCE verifier (RFC 7636): base64url,
+    without padding, of the SHA-256 of its ASCII characters."""
+    return b64url(hashlib.sha256(code_verifier.encode("ascii")).digest())
+
+
 def create_pkce() -> Pkce:
-    """A PKCE pair for the hosted pages: a random ``code_verifier`` (43
-    characters) and its S256 ``code_challenge``. Keep the verifier (e.g. in
-    the visitor's server-side session) until the return."""
+    """A PKCE pair for magic links and the hosted pages: a random
+    ``code_verifier`` (43 characters) and its S256 ``code_challenge``. Keep the
+    verifier (e.g. in the visitor's server-side session) until the return."""
     verifier = b64url(secrets.token_bytes(32))
-    challenge = b64url(hashlib.sha256(verifier.encode("ascii")).digest())
-    return {"code_verifier": verifier, "code_challenge": challenge}
+    return {"code_verifier": verifier, "code_challenge": pkce_challenge(verifier)}
 
 
 def region_of_token(token: str, prefix: str) -> Optional[str]:
