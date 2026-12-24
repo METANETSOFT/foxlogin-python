@@ -267,7 +267,7 @@ def parse_google_redirect(url: str, state: Optional[str]) -> Optional[Dict[str, 
         and get("fox_magic") is None
     ):
         return None
-    # A magic link may be opened in another browser than the one that asked for it: no state.
+    # A magic link carries no state: its PKCE verifier ties it to the client that asked.
     magic = get("fox_magic")
     if magic:
         return {"status": "magic", "token": magic, "region": get("fox_region") or None}
