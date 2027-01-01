@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**Security: social sign-in checks `state` and uses PKCE** (fox-operations#4043, #3966).
+
+- `google_sign_in_url` / `oauth_sign_in_url` always send `state` and an S256 `code_challenge`.
+  The SDK makes them (or takes your `state`) and keeps them 15 minutes; `handle_redirect` checks
+  `state` and sends the verifier. The usual calls need no change.
+- **Behaviour change:** a provider return that cannot be checked is refused with `invalid_state`.
+  If the callback runs in another process or client than the one that built the URL, keep
+  `state` yourself and pass it: `handle_redirect(url, state=state)`.
+- Web backends: new optional `code_challenge` of the URL functions (pass `state` with it) and
+  `code_verifier` of `handle_redirect` and `exchange_google_code`. Make the pair with
+  `create_pkce()`.
+
 ## 1.12.1 — 24 December 2026
 
 **Fixed: magic-link sign-in.** In 1.12.0 and earlier `send_magic_link` failed with

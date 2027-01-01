@@ -190,7 +190,7 @@ def test_google_start_url_code_exchange_country_step_and_app_config() -> None:
     assert url.params["publishable_key"] == "pk_live_eu_x"
     assert url.params["redirect_uri"] == "https://a.example/cb"
     assert url.params["state"] == "s1" and url.params["country"] == "TR"
-    assert "state" not in httpx.URL(fox.google_sign_in_url(redirect_uri="https://a.example/cb")).params
+    assert "state" in httpx.URL(fox.google_sign_in_url(redirect_uri="https://a.example/cb")).params
 
     assert fox.exchange_google_code(code="fx1")["status"] == "signed_in"
     assert fox.get_token() == "at7"

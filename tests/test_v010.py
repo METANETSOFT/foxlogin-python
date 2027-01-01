@@ -533,14 +533,16 @@ def test_providers_and_magic_links() -> None:
             "/v1/client/locate": {"body": {"region": "TR", "host": TR}},
             "/v1/client/sign_in/magic_link": {"status": 202, "body": {"status": "link_sent"}},
             "/v1/client/sign_in/magic_link/verify": magic_verify,
-            "/v1/client/oauth/token": lambda r: {"body": {"user": User, **pair(10)}} if request_json(r) == {"code": "fxc_1"} else {"status": 400, "body": {}},
+            "/v1/client/oauth/token": lambda r: {"body": {"user": User, **pair(10)}} if request_json(r)["code"] == "fxc_1" else {"status": 400, "body": {}},
         }
     )
     fox = FoxLogin(publishable_key="pk_live_eu_x", http_client=httpx.Client(transport=transport))
     for provider in ("google", "microsoft", "github", "apple"):
         url = urlsplit(fox.oauth_sign_in_url(provider=provider, redirect_uri="https://a.example/cb", state="s1", country="TR"))
         assert f"{url.scheme}://{url.netloc}{url.path}" == f"{EU}/v1/oauth/{provider}/start"
-        assert parse_qs(url.query) == {"publishable_key": ["pk_live_eu_x"], "redirect_uri": ["https://a.example/cb"], "state": ["s1"], "country": ["TR"]}
+        sent = parse_qs(url.query)
+        assert len(sent.pop("code_challenge")[0]) == 43 and sent.pop("code_challenge_method") == ["S256"]
+        assert sent == {"publishable_key": ["pk_live_eu_x"], "redirect_uri": ["https://a.example/cb"], "state": ["s1"], "country": ["TR"]}
     assert fox.oauth_sign_in_url(provider="google", redirect_uri="https://a.example/cb") == fox.google_sign_in_url(redirect_uri="https://a.example/cb")
     with pytest.raises(FoxLoginError) as e:
         fox.oauth_sign_in_url(provider="facebook", redirect_uri="https://a.example/cb")

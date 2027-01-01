@@ -56,6 +56,9 @@ class AsyncFoxLoginFrontend:
             base_url or f"https://{region_from_publishable_key(publishable_key)}.auth.foxlogin.app"
         ).rstrip("/")
         self._storage: AsyncSessionStorage = storage or async_memory_storage()
+        # A started social sign-in: kept here because the URL builders cannot await the storage.
+        self._social_in_memory = True
+        self._social_pending: Optional[str] = None
         self._http = http_client or httpx.AsyncClient()
         self._storage_key = f"foxlogin:{publishable_key[:24]}"
         self._lock = asyncio.Lock()

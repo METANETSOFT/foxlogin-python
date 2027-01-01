@@ -142,7 +142,7 @@ def test_foxlogin_handle_redirect_does_both() -> None:
     )
     fox = FoxLogin(publishable_key="pk_live_eu_x", region_hosts={"EU": EU}, http_client=httpx.Client(transport=transport))
     assert fox.handle_redirect("https://a.example/cb?fox_magic=mlt_1&fox_region=EU")["status"] == "signed_in"
-    assert fox.handle_redirect("https://a.example/cb?fox_code=c1&fox_region=EU")["status"] == "signed_in"
+    assert fox.handle_redirect("https://a.example/cb?fox_code=c1&fox_region=EU&state=s", state="s")["status"] == "signed_in"
     assert [c.url.path for c in calls] == ["/v1/client/sign_in/magic_link/verify", "/v1/client/oauth/token"]
     assert fox.handle_redirect("https://a.example/cb") is None
 

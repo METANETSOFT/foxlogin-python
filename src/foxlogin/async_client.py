@@ -51,34 +51,38 @@ class AsyncFoxLogin(AsyncFoxLoginFrontend):
         return self
 
     def google_sign_in_url(
-        self, *, redirect_uri: str, state: Optional[str] = None, country: Optional[str] = None
+        self, *, redirect_uri: str, state: Optional[str] = None, country: Optional[str] = None, code_challenge: Optional[str] = None
     ) -> str:
         """The URL that starts Google sign-in; redirect the browser to it.
         ``redirect_uri`` must be one of the application's redirect URLs. Fox
         Login picks the Google app itself (its own, or the application's own
         when set up in the dashboard), so this URL is the same in both modes.
         Keep ``state`` (e.g. in the user's session) and compare it on return."""
-        return social.google_sign_in_url(self, redirect_uri=redirect_uri, state=state, country=country)
+        return social.google_sign_in_url(self, redirect_uri=redirect_uri, state=state, country=country, code_challenge=code_challenge)
 
     def oauth_sign_in_url(
-        self, *, provider: str, redirect_uri: str, state: Optional[str] = None, country: Optional[str] = None
+        self, *, provider: str, redirect_uri: str, state: Optional[str] = None, country: Optional[str] = None, code_challenge: Optional[str] = None
     ) -> str:
         """The URL that starts sign-in with ``provider`` (``"google"``,
         ``"microsoft"``, ``"github"`` or ``"apple"``); redirect the browser to
         it. The return is handled by :meth:`handle_redirect`, as for Google.
         Keep ``state`` and compare it on return."""
-        return social.oauth_sign_in_url(self, provider=provider, redirect_uri=redirect_uri, state=state, country=country)
+        return social.oauth_sign_in_url(self, provider=provider, redirect_uri=redirect_uri, state=state, country=country, code_challenge=code_challenge)
 
-    async def exchange_google_code(self, *, code: str, region: Optional[str] = None) -> SignInResult:
+    async def exchange_google_code(
+        self, *, code: str, region: Optional[str] = None, code_verifier: Optional[str] = None
+    ) -> SignInResult:
         """On the redirect URI: exchanges the ``fox_code`` query parameter for a
         session (``signed_in``, ``mfa_required`` or ``mfa_setup_required``) at the ``fox_region``
         query parameter's region (pass it as ``region``). When the return carries
         ``fox_status=country_required`` and ``fox_ticket`` instead, ask the
         user's country and call :meth:`complete_google_sign_up`; ``fox_error``
         means the sign-in did not finish."""
-        return await social.aexchange_google_code(self, code=code, region=region)
+        return await social.aexchange_google_code(self, code=code, region=region, code_verifier=code_verifier)
 
-    async def handle_redirect(self, url: str, *, state: Optional[str] = None) -> Optional[GoogleRedirectResult]:
+    async def handle_redirect(
+        self, url: str, *, state: Optional[str] = None, code_verifier: Optional[str] = None
+    ) -> Optional[GoogleRedirectResult]:
         """Call on the page a provider sign-in (Google, Microsoft, GitHub,
         Apple) or a magic link returns to, with its full URL. A magic link
         (``fox_magic``) signs in with the verifier :meth:`send_magic_link`
@@ -99,7 +103,7 @@ class AsyncFoxLogin(AsyncFoxLoginFrontend):
         :func:`foxlogin.frontend.magic_link.ahandle_magic_link_redirect` do."""
         if magic_link.is_magic_link_return(url):
             return await magic_link.ahandle_magic_link_redirect(self, url)  # type: ignore[return-value]
-        return await social.ahandle_redirect(self, url, state=state)
+        return await social.ahandle_redirect(self, url, state=state, code_verifier=code_verifier)
 
     async def complete_google_sign_up(
         self, *, ticket: str, country: Optional[str] = None, profile: Optional[Dict[str, Any]] = None
