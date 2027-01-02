@@ -148,7 +148,7 @@ async def test_google_code_exchange_country_step_profile_and_app_config() -> Non
         "https://eu.auth.foxlogin.app/v1/oauth/google/start?publishable_key=pk_live_eu_x&redirect_uri=https%3A%2F%2Fa.example%2Fcb"
     )
     assert (await fox.exchange_google_code(code="fx1"))["status"] == "signed_in"
-    assert request_json(calls[0]) == {"code": "fx1"}
+    assert request_json(calls[0])["code"] == "fx1" and len(request_json(calls[0])["code_verifier"]) == 43
     assert await fox.get_token() == "at7"
     assert (await fox.complete_google_sign_up(ticket="fxc_1", country="TR"))["user"]["country"] == "TR"
     await fox.sign_up(email="a@b.com", password="pw", country="TR", profile={"username": "ayse"})

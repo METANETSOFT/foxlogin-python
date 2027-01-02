@@ -178,13 +178,19 @@ token = await fox.get_token()
 import secrets
 
 # Sign-in page: redirect the browser (the redirect URI must be listed under Redirect URLs).
-state = secrets.token_urlsafe(16)                 # keep it in the user's session
-url = fox.google_sign_in_url(redirect_uri="https://your.app/auth/callback", state=state)
+# A web backend keeps state and the PKCE verifier in each visitor's own session.
+state = secrets.token_urlsafe(16)
+pkce = create_pkce()                              # from foxlogin import create_pkce
+session["oauth"] = (state, pkce["code_verifier"])
+url = fox.google_sign_in_url(
+    redirect_uri="https://your.app/auth/callback", state=state, code_challenge=pkce["code_challenge"]
+)
 
 # https://your.app/auth/callback — pass the full URL and the state you kept.
 # None when the URL is not a Fox Login return; a "fox_error" (e.g. "access_denied") raises
 # FoxLoginError. A code is exchanged at the user's region (fox_region) by itself.
-result = fox.handle_redirect(request_url, state=state)
+state, verifier = session.pop("oauth")
+result = fox.handle_redirect(request_url, state=state, code_verifier=verifier)
 if result and result["status"] == "country_required":
     result = fox.complete_google_sign_up(ticket=result["ticket"], country="TR")  # ask the user
 elif result and result["status"] == "profile_required":
@@ -197,7 +203,12 @@ elif result and result["status"] == "mfa_required":
     user = fox.verify_mfa(mfa_token=result["mfa_token"], code=code)
 ```
 
-`exchange_google_code(code=..., region=...)` still exchanges a `fox_code` you read yourself.
+`state` and PKCE are mandatory. A client that serves one user (desktop app, command line) can
+leave them to the SDK: `fox.google_sign_in_url(redirect_uri=...)`, then `fox.handle_redirect(url)`
+on the same client or storage. A return that cannot be checked raises `invalid_state`.
+
+`exchange_google_code(code=..., region=..., code_verifier=...)` still exchanges a `fox_code` you
+read yourself; it does not check `state`, so compare that yourself.
 
 Whether Google shows Fox Login's app or your own Google app is set in the dashboard; the code is
 the same in both cases.

@@ -41,7 +41,7 @@ def google_routes() -> Dict[str, Any]:
 
 
 PROFILE_REDIRECT = (
-    "https://a.example/cb?fox_status=profile_required&fox_ticket=fxc_2&fox_fields=username,phone&fox_country=DE"
+    "https://a.example/cb?fox_status=profile_required&fox_ticket=fxc_2&fox_fields=username,phone&fox_country=DE&state=s"
 )
 
 
@@ -99,7 +99,7 @@ def test_totp_calls_need_a_session_without_an_mfa_token() -> None:
 def test_google_profile_required_carries_the_fields_and_complete_sends_them() -> None:
     transport, calls = make_mock_transport(google_routes())
     fox = FoxLogin(publishable_key="pk_live_eu_x", http_client=httpx.Client(transport=transport))
-    r = fox.handle_redirect(PROFILE_REDIRECT)
+    r = fox.handle_redirect(PROFILE_REDIRECT, state="s")
     assert r == {"status": "profile_required", "ticket": "fxc_2", "fields": ["username", "phone"], "country": "DE"}
     with pytest.raises(FoxLoginError) as info:
         fox.complete_google_sign_up(ticket="fxc_2", profile={"username": "ada", "phone": "0532"})
@@ -119,11 +119,11 @@ def test_handle_redirect_country_code_error_state_and_other_urls() -> None:
         publishable_key="pk_live_eu_x", region_hosts={"TR": TR}, http_client=httpx.Client(transport=transport)
     )
     assert fox.handle_redirect("https://a.example/cb?x=1") is None
-    assert fox.handle_redirect("https://a.example/cb?fox_status=country_required&fox_ticket=t1") == {
+    assert fox.handle_redirect("https://a.example/cb?fox_status=country_required&fox_ticket=t1&state=s", state="s") == {
         "status": "country_required",
         "ticket": "t1",
     }
-    r = fox.handle_redirect("https://a.example/cb?fox_status=profile_required&fox_ticket=t2&fox_fields=")
+    r = fox.handle_redirect("https://a.example/cb?fox_status=profile_required&fox_ticket=t2&fox_fields=&state=s", state="s")
     assert r == {"status": "profile_required", "ticket": "t2", "fields": [], "country": None}
     with pytest.raises(FoxLoginError) as info:
         fox.handle_redirect("https://a.example/cb?fox_error=access_denied")
@@ -187,7 +187,7 @@ async def test_async_2fa_required_setup_and_enable_with_the_mfa_token_finish_the
 async def test_async_google_profile_required() -> None:
     transport, calls = make_async_mock_transport(google_routes())
     fox = AsyncFoxLogin(publishable_key="pk_live_eu_x", http_client=httpx.AsyncClient(transport=transport))
-    r = await fox.handle_redirect(PROFILE_REDIRECT)
+    r = await fox.handle_redirect(PROFILE_REDIRECT, state="s")
     assert r == {"status": "profile_required", "ticket": "fxc_2", "fields": ["username", "phone"], "country": "DE"}
     with pytest.raises(FoxLoginError) as info:
         await fox.complete_google_sign_up(ticket="fxc_2", profile={"username": "ada", "phone": "0532"})
